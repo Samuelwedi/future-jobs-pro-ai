@@ -18,6 +18,10 @@ const guard = match => assert.throws(() => assertPrivateBuild({...privateEnv, ..
 
 test('private store-capable profile declares preview, never inherits another profile or auto-submits', () => {
   assert.equal(profile.environment, 'preview');
+  assert.equal(profile.node, '24.22.3');
+  const semver = require('semver');
+  assert(semver.satisfies(profile.node, require('../package.json').engines.node));
+  assert(!profile.android.node && !profile.ios.node);
   assert.equal(profile.distribution, 'store');
   assert.equal(profile.android.buildType, 'app-bundle');
   assert(!profile.ios.simulator && !profile.extends && !profile.channel);

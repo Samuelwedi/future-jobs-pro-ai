@@ -18,6 +18,7 @@
     },
     "private-device-test": {
       "environment": "preview",
+      "node": "24.22.3",
       "distribution": "store",
       "env": { "EXPO_PUBLIC_FJ_PRIVATE_TEST": "1", "EXPO_NO_DOTENV": "1" },
       "ios": { "autoIncrement": true },
