@@ -96,10 +96,10 @@ async function fixture() {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
   const token = (claims = {}, options = {}) => jwt.sign({ id: ids.requester, companyId: ids.company, ...claims }, secret, { expiresIn: '1h', ...options });
-  async function request([method, route], accessToken = token(), fields = {}) {
+  async function request([method, route], accessToken = token(), fields = {}, scopeHeaders={}) {
     const params = { projectId: ids.project, startDate: '2026-01-01', endDate: '2026-01-03', ...fields };
     const response = await fetch(base + '/api/reports' + route + (method === 'POST' ? '' : '?' + new URLSearchParams(params)), {
-      method, headers: { ...(accessToken && { Authorization: `Bearer ${accessToken}` }), ...(method === 'POST' && { 'Content-Type': 'application/json' }) },
+      method, headers: { ...(accessToken && { Authorization: `Bearer ${accessToken}` }), ...(method === 'POST' && { 'Content-Type': 'application/json' }), ...scopeHeaders },
       ...(method === 'POST' && { body: JSON.stringify(params) }),
     });
     const text = await response.text();
@@ -197,4 +197,22 @@ test('the complete legacy router inventory is covered and mounted behind the glo
   const index = source('index.ts');
   assert(index.indexOf("app.use('/api', subscriptionGate)") < index.indexOf("app.use('/api/reports', reportRoutes)"));
   assert.equal([...index.matchAll(/app\.use\([^\n]*reportRoutes\)/g)].length, 1, 'No untested report router alias');
+});
+
+test('Hub Hours uses bounded owner scope and sends scalar facts without payroll records', { timeout: 30000 }, async t => {
+  const f = await fixture();t.after(()=>f.close());await f.role('manager');
+  const headers={'X-Project-Actor':ids.requester,'X-Project-Company':ids.company};
+  const endpoint=['GET','/summary'];
+  const request=(params={},claims={}) => f.request(endpoint,f.token(claims),{view:'hub',...params},headers);
+  assert.equal((await f.request(endpoint,f.token(),{view:'hub'})).status,403);
+  assert.equal((await request({}, {companyId:ids.foreignCompany})).status,401);
+  assert.equal((await request({endDate:'2026-02-02'})).status,400);
+  assert.equal((await request({startDate:'2026-02-31',endDate:'2026-03-01'})).status,400);
+  const success=await request();
+  assert.equal(success.status,200,success.text);
+  const data=JSON.parse(success.text);
+  assert.equal(data.summary.totalHours,8);
+  assert.equal(data.summary.regularHours,8);
+  assert.deepEqual(Object.keys(data.project),['id']);
+  assert.doesNotMatch(success.text,/workforce|grossWages|Coworker|private voice|latitude/);
 });

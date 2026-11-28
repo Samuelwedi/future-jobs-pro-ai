@@ -104,6 +104,29 @@ router.get('/', async (req: Request, res: Response) => {
   }
 });
 
+router.get('/:id/hub-overview', async (req, res) => {
+  res.set('Cache-Control','no-store');
+  const actorId = req.get('X-Project-Actor'), companyId = req.get('X-Project-Company');
+  const projectId = String(req.params.id);
+  const id = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if (!actorId || !companyId || !id.test(actorId) || !id.test(companyId) || !id.test(projectId))
+    return res.status(400).json({success:false,message:'Invalid project scope'});
+  const matches = () => {const token = verifyToken(req);return token.id===actorId && token.companyId===companyId;};
+  try {
+    if (!matches()) return res.status(403).json({success:false,message:'Project access unavailable'});
+    const r = await pool.query(`SELECT p.id,p.name,p.archived_at IS NOT NULL AS archived
+      FROM users u JOIN projects p ON p.company_id=u.company_id
+      WHERE u.id=$1 AND u.company_id=$2 AND COALESCE(u.is_active,TRUE)=TRUE AND p.id=$3`,
+      [actorId,companyId,projectId]);
+    if (!r.rows[0] || !matches()) return res.status(403).json({success:false,message:'Project access unavailable'});
+    res.json({success:true,context:{actorId,companyId,projectId},project:r.rows[0]});
+  } catch (e) {
+    // Return a bounded error; no membership or database details leak.
+    try { if (!matches()) return res.status(403).json({success:false,message:'Project access unavailable'}); }
+    catch { return res.status(401).json({success:false,message:'Not authenticated'}); }
+    return res.status(503).json({success:false,message:'Project access unavailable'});
+  }
+});
 router.get('/active', async (req: Request, res: Response) => {
   try {
     const current = await actor(req);

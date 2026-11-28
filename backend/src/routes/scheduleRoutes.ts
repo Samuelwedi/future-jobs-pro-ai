@@ -1,6 +1,7 @@
 import { verifyToken } from '../utils/auth';
 import express, { Request, Response } from 'express';
 import { pool } from '../config/database';
+import { projectScheduleRead } from './projectScheduleRead';
 import { scheduleConflictPreview } from './scheduleConflictPreview';
 
 const router = express.Router();
@@ -40,6 +41,7 @@ const canManageSchedule = (role: string) => ['boss', 'manager', 'admin'].include
 
 // Read-only advisory preview. Never reserves time or changes assignments.
 router.post('/conflicts', scheduleConflictPreview);
+router.get('/projects/:projectId/shifts', projectScheduleRead);
 
 // GET /api/schedule/shifts?start=&end= (company‑scoped)
 router.get('/shifts', async (req: Request, res: Response) => {

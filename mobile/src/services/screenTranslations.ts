@@ -1678,3 +1678,14 @@ export const screenCopy: Record<string, [string, string]> = {
   "Sign-out is still in progress.": ["Todavía se está cerrando la sesión.", "La déconnexion est toujours en cours."],
   "Authentication session changed.": ["Cambió la sesión de autenticación.", "La session d’authentification a changé."],
 };
+
+Object.assign(screenCopy, {
+  'Project hub': ['Centro del proyecto', 'Espace du projet'],
+  'Choose a project tab.': ['Elige una pestaña del proyecto.', 'Choisissez un onglet du projet.'],
+  'Project team editing requires manager access to an unarchived project.': ['Solo los responsables pueden editar el equipo de un proyecto que no esté archivado.', 'Seuls les gestionnaires peuvent modifier l’équipe d’un projet non archivé.'],
+  'Open project files': ['Abrir archivos del proyecto', 'Ouvrir les fichiers du projet'],
+  'No project files yet.': ['El proyecto aún no tiene archivos.', 'Ce projet ne contient encore aucun fichier.'],
+  'Refresh project access': ['Actualizar el acceso al proyecto', 'Actualiser l’accès au projet'],
+  'Project access could not be verified.': ['No se pudo verificar el acceso al proyecto.', 'Impossible de vérifier l’accès au projet.'],
+  'Reopen this project from Projects.': ['Vuelve a abrir este proyecto desde Proyectos.', 'Rouvrez ce projet depuis Projets.'],
+});

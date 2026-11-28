@@ -169,7 +169,30 @@ router.get('/summary', async (req: Request, res: Response) => {
     const projectId = String(req.query.projectId || '');
     if (!projectId) throw new Error('Choose a project');
     const range = dateRange(req.query);
+    const hub = req.query.view === 'hub';
+    const scopeMatches = () => {
+      const claims = verifyToken(req);
+      return claims.id===current.id && claims.companyId===current.companyId &&
+        req.get('X-Project-Actor')===current.id && req.get('X-Project-Company')===current.companyId;
+    };
+    if (hub) {
+      if (!scopeMatches()) throw new ReportAccessDenied('Project report access unavailable.');
+      const start = Date.parse(range.startDate), end = Date.parse(range.endDate);
+      if (!Number.isFinite(start)||!Number.isFinite(end)||range.startDate.startsWith('0000')||
+        new Date(start).toISOString().slice(0,10)!==range.startDate||
+        new Date(end).toISOString().slice(0,10)!==range.endDate||(end-start)/86400000>=31)
+        return res.status(400).json({success:false,message:'Choose a report range of at most 31 calendar days.'});
+    }
     const data = await reportData(current.companyId, projectId, range.startDate, range.endDate);
+    if (hub) {
+      const live = await actor(req);
+      if (live.id!==current.id || live.companyId!==current.companyId || !scopeMatches()) throw new ReportAccessDenied("Project report access unavailable.");
+      const facts = summary(data);
+      return res.set('Cache-Control','no-store').json({success:true,project:{id:data.project.id},dateRange:data.dateRange,
+        summary:{totalHours:facts.totalHours,regularHours:facts.regularHours,overtimeHours:facts.overtimeHours,
+          timeEntries:facts.timeEntries,completedEntries:facts.completedEntries,approvedEntries:facts.approvedEntries,
+          mediaFiles:facts.mediaFiles,voiceNotes:facts.voiceNotes,attachments:facts.attachments}});
+    }
     res.set('Cache-Control', 'no-store').json({
       success: true,
       project: data.project,

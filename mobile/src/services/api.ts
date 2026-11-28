@@ -200,6 +200,17 @@ class ApiService {
     return response.data;
   }
 
+  async readProjectHub<T>(path: string, owner: { id: string; companyId: string; role: string }, current: () => boolean): Promise<T> {
+    const scoped = /^\/(?:projects\/[a-f0-9-]+\/hub-overview|voice\/project\/[a-f0-9-]+|media\/project\/[a-f0-9-]+\/months|schedule\/projects\/[a-f0-9-]+\/shifts\?start=\d{4}-\d{2}-\d{2}&end=\d{4}-\d{2}-\d{2}&expectedActorId=[a-f0-9-]+&expectedCompanyId=[a-f0-9-]+|reports\/summary\?projectId=[a-f0-9-]+&startDate=\d{4}-\d{2}-\d{2}&endDate=\d{4}-\d{2}-\d{2}&view=hub)$/i;
+    if (!current() || !scoped.test(path)) throw new Error('Reopen this project from Projects.');
+    const session = await this.clockRequestSession({...owner}, current);
+    session.assertCurrent();
+    const response = await this.client.get<T>(path, {...session.config, fenceUnauthorizedToCurrent:true,
+      headers:{'X-Project-Actor':owner.id,'X-Project-Company':owner.companyId}} as EvidenceConfig);
+    session.assertCurrent();
+    return response.data;
+  }
+
   async openProjectSetup(projectId: string, owner: ProjectSetupOwner, current: () => boolean) {
     const captured = { ...owner };
     const revision = this.authRevision;

@@ -14,6 +14,7 @@ import HomeScreen from './src/screens/HomeScreen';
 import CameraView from './src/screens/CameraView';
 import VoiceNoteScreen from './src/screens/VoiceNoteScreen';
 import ProjectsScreen from './src/screens/ProjectsScreen';
+import ProjectHubScreen from './src/screens/ProjectHubScreen';
 import ProjectAlbumScreen from './src/screens/ProjectAlbumScreen';
 import ProjectFilesScreen from './src/screens/ProjectFilesScreen';
 import TimesheetScreen from './src/screens/TimesheetScreen';
@@ -202,6 +203,7 @@ function AppNavigator() {
             <Stack.Screen name="Camera" component={CameraView} />
             <Stack.Screen name="VoiceNote" component={VoiceNoteScreen} />
             <Stack.Screen name="Projects" component={ProjectsScreen} />
+            <Stack.Screen name="ProjectHub" component={ProjectHubScreen} />
             <Stack.Screen name="ProjectAlbum" component={ProjectAlbumScreen} />
             <Stack.Screen name="ProjectFiles" component={ProjectFilesScreen} />
             <Stack.Screen name="Timesheet" component={TimesheetScreen} />

@@ -239,7 +239,8 @@ function ProjectsContent() {
       <View style={styles.projectMain}>
       <TouchableOpacity
         style={styles.projectInfo}
-        onPress={() => { if (user?.id && user.companyId) navigation.navigate('ProjectAlbum', { projectId: item.id, projectName: item.name, ownerId:user.id, companyId:user.companyId }); }}
+        accessibilityRole="button"
+        onPress={() => { if (mounted.current && user?.id && user.companyId && navigation.isFocused() && api.captureSessionGuard()()) navigation.navigate('ProjectHub', { projectId: item.id, ownerId:user.id, companyId:user.companyId }); }}
       >
         <Text style={styles.projectName}>{item.name}</Text>
         {item.client_name && <Text style={styles.clientName}>{item.client_name}</Text>}
