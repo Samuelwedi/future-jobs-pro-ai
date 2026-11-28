@@ -1,4 +1,5 @@
 import { getAuthRevision } from '../services/authSession';
+import { appearanceKey, CHAT_APPEARANCES, readChatAppearance, saveChatAppearance, type ChatAppearance } from '../services/chatAppearance';
 import MediaAttachment from '../components/MediaAttachment';
 import React, { useState, useEffect, useRef, useCallback, useLayoutEffect } from 'react';
 import { useParams, useLocation, useNavigate } from 'react-router-dom';
@@ -101,6 +102,23 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
   const [viewEpoch, setViewEpoch] = useState(0);
   const denied = useRef(false);
   const isCurrent = () => mounted.current && scopeCurrent() && !denied.current;
+  const [appearance, setAppearance] = useState<ChatAppearance>(() => readChatAppearance(user));
+  const [appearanceOpen, setAppearanceOpen] = useState(false);
+  const [appearanceError, setAppearanceError] = useState(false);
+  const palette = CHAT_APPEARANCES[appearance];
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (isCurrent() && (event.key === null || event.key === appearanceKey(user))) setAppearance(readChatAppearance(user));
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [user.id, user.companyId]);
+  const chooseAppearance = (value: ChatAppearance) => {
+    if (!isCurrent() || value === appearance) return;
+    const saved = saveChatAppearance(user, value, isCurrent);
+    if (saved) setAppearance(value);
+    setAppearanceError(!saved);
+  };
   const sessionRef = useRef<ChatSession | null>(null);
   const sendLock = useRef<SendAttempt | null>(null);
   const mediaLock = useRef<ChatSession | null>(null);
@@ -487,13 +505,13 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
           sx={{
             maxWidth: '70%',
             p: 1.5,
-            bgcolor: isMine ? '#00D4FF' : '#1A1A1A',
+            bgcolor: isMine ? palette.bubble : palette.incoming,
             borderRadius: 2,
             border: isMine ? 'none' : '1px solid #333',
           }}
         >
           {!isMine && (
-            <Typography variant="caption" sx={{ color: '#00D4FF', display: 'block', mb: 0.5 }}>
+            <Typography variant="caption" sx={{ color: palette.accent, display: 'block', mb: 0.5 }}>
               {senderName}
             </Typography>
           )}
@@ -501,7 +519,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
             {msg.message}
           </Typography>
           {msg.attachment_id && sessionRef.current && <ChatAttachment key={viewEpoch} message={msg} session={sessionRef.current} />}
-          <Typography variant="caption" sx={{ color: '#888', display: 'block', textAlign: 'right', mt: 0.5 }}>
+          <Typography variant="caption" sx={{ color: isMine ? '#16313D' : '#D5DEE9', display: 'block', textAlign: 'right', mt: 0.5 }}>
             {msg.created_at === null ? 'Time unavailable' : new Date(msg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
           </Typography>
         </Paper>
@@ -530,6 +548,19 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
         {room?.can_edit_photo && <Button component="label" disabled={!ready || uploading || mediaUncertain} sx={{ml:'auto',color:'#67E8F9'}} startIcon={<AddAPhoto />}>Group photo<input hidden type="file" onClick={beginChooser} ref={element => { if (element) element.oncancel = endChooser; }} accept="image/jpeg,image/png,image/webp" onChange={e=>{endChooser();const file=e.target.files?.[0];if(file)selectFile(file,true);e.target.value='';}} /></Button>}
       </Box>
 
+      {ready && <Box sx={{ px: 2, py: 0.5 }}>
+        <Button size="small" sx={{color: palette.accent}} aria-expanded={appearanceOpen}
+          onClick={() => setAppearanceOpen(open => !open)}>Chat appearance (this browser)</Button>
+        {appearanceOpen && <>
+          <Box role="group" aria-label="Chat appearance" sx={{display: 'flex', flexWrap: 'wrap', gap: 1, mt: 0.5}}>
+            {(Object.keys(CHAT_APPEARANCES) as ChatAppearance[]).map(value =>
+              <Button key={value} size="small" aria-pressed={appearance === value}
+                variant={appearance === value ? 'contained' : 'outlined'}
+                onClick={() => chooseAppearance(value)}>{CHAT_APPEARANCES[value].label}</Button>)}
+          </Box>
+          {appearanceError && <Typography role="status" variant="caption">Appearance could not be saved. Check browser storage and try again.</Typography>}
+        </>}
+      </Box>}
       {!isSupport && <Box sx={{ px: 2, py: 1, color: '#8FA5B8' }}>
         <Typography role="status" aria-label={privateViewLabel(viewCount)}>{privateViewLabel(viewCount)}</Typography>
         <Typography variant="caption">{PRIVATE_VIEW_HISTORY_NOTE}</Typography>
@@ -571,7 +602,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
         {history.hasOlder && <Button disabled={!ready || !!history.busy || history.refreshRequired} onClick={() => void historyRef.current?.older()}>{history.pageError && !history.gaps ? 'Retry older messages' : 'Load older messages'}</Button>}
         {history.initialized && history.hasOlder === false && !history.gaps && <Typography variant="caption" sx={{ color: '#7D8FA2', p: 1 }}>Beginning of conversation</Typography>}
       </Box>
-      <Box ref={messageListRef} sx={{ flex: 1, minHeight: 420, maxHeight: 'calc(100vh - 260px)', overflowY: 'auto', p: { xs: 2, md: 3 }, bgcolor: '#0B1016' }}>
+      <Box ref={messageListRef} sx={{ flex: 1, minHeight: 420, maxHeight: 'calc(100vh - 260px)', overflowY: 'auto', p: { xs: 2, md: 3 }, bgcolor: palette.background }}>
         {messages.length === 0 && history.initialized && !error && <Stack alignItems="center" justifyContent="center" sx={{ minHeight: 350 }}><ForumOutlined sx={{ color: '#526579', fontSize: 54 }} /><Typography sx={{ color: '#FFF', mt: 2 }}>No messages yet</Typography><Typography sx={{ color: '#7D8FA2' }}>Send the first message to begin.</Typography></Stack>}
         {messages.map(renderMessage)}
       </Box>

@@ -1,7 +1,8 @@
 import { useLang } from '../context/LanguageContext';
+import { chatPalettes, readChatAppearance, saveChatAppearance, type ChatAppearance } from '../services/chatAppearance';
 import MediaAttachment from '../components/MediaAttachment';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import {
   View, Text, StyleSheet, FlatList, TextInput, TouchableOpacity, KeyboardAvoidingView, Keyboard, Platform, Image, ActivityIndicator, ScrollView,
 } from 'react-native';
@@ -62,6 +63,43 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
   const roomScopeRevision = useRef(0);
   const authCurrent = useRef(api.captureSessionGuard()).current;
   const isCurrent = () => mounted.current && !denied.current && scopeCurrent() && authCurrent();
+  const [appearance, setAppearance] = useState<ChatAppearance>('midnight');
+  const [appearanceOpen, setAppearanceOpen] = useState(false);
+  const [appearanceState, setAppearanceState] = useState<'loading' | 'ready' | 'saving'>('loading');
+  const [appearanceProblem, setAppearanceProblem] = useState('');
+  const appearanceLifetime = useRef<object | null>(null);
+  const appearanceLock = useRef<object | null>(null);
+  const palette = chatPalettes[appearance];
+  useLayoutEffect(() => {
+    const lifetime = {};
+    appearanceLifetime.current = lifetime;
+    const current = () => appearanceLifetime.current === lifetime && isCurrent();
+    void readChatAppearance(user).then(value => {
+      if (current()) setAppearance(value);
+    }).catch(() => {
+      if (current()) setAppearanceProblem('Chat appearance could not be loaded.');
+    }).finally(() => {
+      if (current()) setAppearanceState('ready');
+    });
+    return () => { appearanceLifetime.current = null; };
+  }, [user.id, user.companyId]);
+  const chooseAppearance = async (value: ChatAppearance) => {
+    const lifetime = appearanceLifetime.current;
+    const current = () => !!lifetime && appearanceLifetime.current === lifetime && isCurrent();
+    if (!current() || appearanceState !== 'ready' || appearanceLock.current || value === appearance) return;
+    const attempt = {};
+    appearanceLock.current = attempt;
+    setAppearanceState('saving');
+    setAppearanceProblem('');
+    try {
+      if (await saveChatAppearance(user, value, current) && current()) setAppearance(value);
+    } catch {
+      if (current()) setAppearanceProblem('Chat appearance could not be saved. Try again.');
+    } finally {
+      if (appearanceLock.current === attempt) appearanceLock.current = null;
+      if (current()) setAppearanceState('ready');
+    }
+  };
   const sessionRef = useRef<ChatSession | null>(null);
   const sendLock = useRef(false);
   const pendingAdmission = useRef<{ intent: ChatTextIntent; revision: number } | null>(null);
@@ -414,9 +452,9 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
   const renderItem = ({ item }: { item: any }) => {
     const isMine = item.sender_id === user?.id;
     return (
-      <View collapsable={false} ref={view => views.rowRef(item.id, view)} style={[styles.bubble, isMine ? styles.myBubble : styles.otherBubble]}>
+      <View collapsable={false} ref={view => views.rowRef(item.id, view)} style={[styles.bubble, isMine ? styles.myBubble : styles.otherBubble, {backgroundColor: isMine ? palette.outgoing : palette.incoming}]}>
         {!isMine && item.sender_avatar && <Image source={{uri:item.sender_avatar}} style={{width:28,height:28,borderRadius:14,marginBottom:5}} />}
-        {!isMine && <Text style={styles.sender}>{item.sender_name || `${item.first_name || ''} ${item.last_name || ''}`.trim() || t("Team member")}</Text>}
+        {!isMine && <Text style={[styles.sender, {color: palette.accent}]}>{item.sender_name || `${item.first_name || ''} ${item.last_name || ''}`.trim() || t("Team member")}</Text>}
         {item.message?<Text style={styles.message}>{item.message}</Text>:null}
         {item.attachment_id && <MediaAttachment sessionCurrent={isCurrent} onViewerVisibilityChange={visible => views.covered(visible, item.id)} path={`/chat/attachments/${item.attachment_id}/content`} name={item.attachment_name || 'attachment'} mime={item.attachment_type || 'application/octet-stream'}/>}
         <Text style={styles.time}>{item.created_at === null ? t('Time unavailable') : new Date(item.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</Text>
@@ -425,7 +463,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
   };
 
   return (
-    <KeyboardAvoidingView keyboardVerticalOffset={0} style={styles.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+    <KeyboardAvoidingView keyboardVerticalOffset={0} style={[styles.container, {backgroundColor: palette.background}]} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
       <View style={[styles.header, { paddingTop: safeInsets.top + 16 }]}>
         <TouchableOpacity accessibilityRole="button" accessibilityLabel={t("Go back")} style={{ minWidth: 48, minHeight: 48, justifyContent: 'center' }} onPress={() => navigation.goBack()}>
           <MaterialIcons name="arrow-back" size={24} color="#FFF" />
@@ -434,6 +472,26 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
         {(room?.avatar_url||room?.other_user_avatar)?<Image source={{uri:room.avatar_url||room.other_user_avatar}} style={{width:40,height:40,borderRadius:20}}/>:null}
         {room?.can_edit_photo && <TouchableOpacity accessibilityRole="button" accessibilityLabel={t("Change group photo")} disabled={!ready || uploading || mediaUncertain} onPress={() => void chooseAttachment('photo')}><MaterialIcons name="add-a-photo" size={24} color="#67E8F9" /></TouchableOpacity>}
       </View>
+      {ready && <View style={styles.appearancePanel}>
+        <TouchableOpacity accessibilityRole="button" accessibilityState={{expanded: appearanceOpen}}
+          onPress={() => setAppearanceOpen(open => !open)} style={styles.appearanceButton}>
+          <Text style={{color: palette.accent, fontWeight: '600'}}>{t('Chat appearance (this device)')}</Text>
+        </TouchableOpacity>
+        {appearanceOpen && <>
+          <View accessibilityRole="radiogroup" accessibilityLabel={t('Chat appearance (this device)')} style={styles.appearanceChoices}>
+            {(Object.keys(chatPalettes) as ChatAppearance[]).map(value =>
+              <TouchableOpacity key={value} accessibilityRole="radio" disabled={appearanceState !== 'ready'}
+                accessibilityState={{checked: appearance === value, disabled: appearanceState !== 'ready'}}
+                onPress={() => void chooseAppearance(value)}
+                style={[styles.appearanceChoice, {borderColor: appearance === value ? palette.accent : '#888'}]}>
+                <Text style={{color: '#FFF', fontWeight: appearance === value ? '700' : '400'}}>
+                  {appearance === value ? '✓ ' : ''}{t(chatPalettes[value].label)}
+                </Text>
+              </TouchableOpacity>)}
+          </View>
+          {appearanceProblem ? <Text accessibilityLiveRegion="polite" style={styles.status}>{t(appearanceProblem)}</Text> : null}
+        </>}
+      </View>}
       {!roomId.startsWith('support-ticket-') && <View style={{ paddingHorizontal: 16, paddingVertical: 6 }}>
         <Text accessibilityLiveRegion="polite" style={styles.historyText}>{views.count
           ? t('Messages not marked read: {count}', { count: views.count.unviewedCountCapped ? '99+' : String(views.count.unviewedCount) })
@@ -492,7 +550,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
         </>}
       </View>
       <View ref={views.viewport} collapsable={false} style={{ flex: 1, overflow: 'hidden' }} onLayout={views.layout}>
-      <FlatList ref={flatListRef} data={messages} renderItem={renderItem} keyExtractor={item => item.id}
+      <FlatList ref={flatListRef} data={messages} extraData={appearance} renderItem={renderItem} keyExtractor={item => item.id}
         contentContainerStyle={styles.listContent} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
         maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
         viewabilityConfig={views.viewabilityConfig} onViewableItemsChanged={views.onViewableItemsChanged}
@@ -523,6 +581,11 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
 }
 
 const styles = StyleSheet.create({
+  appearancePanel: {paddingHorizontal: 16, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: '#425066'},
+  appearanceButton: {minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start'},
+  appearanceChoices: {flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingBottom: 8},
+  appearanceChoice: {minHeight: 44, justifyContent: 'center', borderWidth: 1, borderRadius: 8, paddingHorizontal: 12},
+
   historyControls: { paddingHorizontal: 16, paddingVertical: 4 },
   historyButton: { minHeight: 44, justifyContent: 'center', alignItems: 'center' },
   historyText: { color: '#67E8F9', textAlign: 'center' },
@@ -532,11 +595,11 @@ const styles = StyleSheet.create({
   headerTitle: { flexShrink: 1, color: '#FFF', fontSize: 20, fontWeight: 'bold', marginLeft: 16 },
   listContent: { padding: 16 },
   bubble: { maxWidth: '80%', marginBottom: 12, padding: 12, borderRadius: 12 },
-  myBubble: { alignSelf: 'flex-end', backgroundColor: '#00D4FF' },
-  otherBubble: { alignSelf: 'flex-start', backgroundColor: '#1A1A1A' },
+  myBubble: { alignSelf: 'flex-end' },
+  otherBubble: { alignSelf: 'flex-start' },
   sender: { color: '#00D4FF', fontSize: 12, marginBottom: 4 },
   message: { color: '#FFF', fontSize: 15 },
-  time: { color: '#888', fontSize: 10, marginTop: 4, textAlign: 'right' },
+  time: { color: '#D5DEE9', fontSize: 10, marginTop: 4, textAlign: 'right' },
   inputBar: { flexDirection: 'row', padding: 12, borderTopWidth: 1, borderTopColor: '#333', alignItems: 'center' },
   textInput: { flex: 1, backgroundColor: '#1A1A1A', borderRadius: 20, paddingHorizontal: 16, paddingVertical: 10, color: '#FFF', marginRight: 10 },
   sendBtn: { backgroundColor: '#00D4FF', borderRadius: 20, paddingHorizontal: 20, paddingVertical: 10 },
