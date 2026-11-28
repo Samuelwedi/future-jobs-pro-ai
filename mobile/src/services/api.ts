@@ -18,6 +18,22 @@ export type VoiceSession = Readonly<{ token: string; revision: number; ownerId: 
 // The create-group request limit counts submitted IDs before server deduplication.
 // The server adds the creator separately; this is not a company/team size limit.
 export const MAX_CHAT_GROUP_MEMBER_IDS = 100;
+type ProjectSetupOwner = Readonly<{ id: string; companyId: string; role: string }>;
+export type ProjectSetup = Readonly<{ deadline_date: string | null; work_expectations: string | null }>;
+const setupFields = ['deadline_date', 'work_expectations'] as const;
+function decodeProjectSetup(value: unknown): ProjectSetup {
+  const x = value as { success?: unknown; settings?: Partial<ProjectSetup> } | null;
+  const settings = x?.settings;
+  const deadline = settings?.deadline_date;
+  const expectations = settings?.work_expectations;
+  if (x?.success !== true || !settings || Array.isArray(settings)
+    || !(deadline === null || (typeof deadline === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(deadline)))
+    || !(expectations === null || (typeof expectations === 'string' && [...expectations].length <= 2000))) {
+    throw evidenceError('PROJECT_SETUP_UNCERTAIN', 'Project settings were not confirmed.');
+  }
+  return { deadline_date: deadline, work_expectations: expectations };
+}
+
 type EvidenceConfig = AxiosRequestConfig & { expectedAuthToken: string; expectedAuthRevision?: number; expectedCurrent?: () => boolean; expectedBeforeDispatch?: () => Promise<void>; fenceUnauthorizedToCurrent?: boolean; quietChatText?: boolean };
 export const createEvidenceRequestKey = () => `evidence-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
 function evidenceError(code:string,message:string){return Object.assign(new Error(message),{code});}
@@ -182,6 +198,98 @@ class ApiService {
     const response = await this.client.get<T>(url);
 
     return response.data;
+  }
+
+  async openProjectSetup(projectId: string, owner: ProjectSetupOwner, current: () => boolean) {
+    const captured = { ...owner };
+    const revision = this.authRevision;
+    const token = this.token || await this.getToken();
+    const isCurrent = () => !!token && this.token === token && this.authRevision === revision && current();
+    const assertCurrent = () => {
+      if (!isCurrent()) throw evidenceError('PROJECT_SETUP_STALE', 'Account or project changed. Reopen project settings.');
+    };
+    if (!projectId || !captured.id || !captured.companyId || !['boss', 'manager', 'admin'].includes(captured.role)) {
+      throw evidenceError('PROJECT_SETUP_ACCESS', 'Manager access is required for project settings.');
+    }
+    const verifyOwner = async () => {
+      assertCurrent();
+      const saved = JSON.parse(await SecureStore.getItemAsync('userData') || 'null');
+      assertCurrent();
+      if (saved?.id !== captured.id || saved?.companyId !== captured.companyId || saved?.role !== captured.role) {
+        throw evidenceError('PROJECT_SETUP_STALE', 'Account or project changed. Reopen project settings.');
+      }
+    };
+    await verifyOwner();
+    const endpoint = `/projects/${encodeURIComponent(projectId)}/setup`;
+    const config = {
+      expectedAuthToken: token!, expectedAuthRevision: revision, expectedCurrent: isCurrent,
+      expectedBeforeDispatch: verifyOwner, fenceUnauthorizedToCurrent: true,
+      headers: { 'Cache-Control': 'no-store','X-Project-Actor':captured.id,'X-Project-Company':captured.companyId },
+    } as EvidenceConfig;
+    let saving = false;
+    let confirmedBaseline: ProjectSetup | null = null;
+    let readEpoch = 0;
+    return {
+      isCurrent,
+      read: async (): Promise<ProjectSetup> => {
+        assertCurrent();
+        if (saving) throw evidenceError('PROJECT_SETUP_NOT_SENT', 'Wait for the current save to finish.');
+        const epoch = ++readEpoch;
+        confirmedBaseline = null;
+        const readCurrent = () => isCurrent() && epoch === readEpoch;
+        const response = await this.client.get<unknown>(endpoint, {
+          ...config, expectedCurrent: readCurrent,
+        } as EvidenceConfig);
+        assertCurrent();
+        if (!readCurrent()) throw evidenceError('PROJECT_SETUP_STALE', 'Project settings read changed.');
+        const loaded = decodeProjectSetup(response.data);
+        confirmedBaseline = { ...loaded };
+        return loaded;
+      },
+      save: async (baseline: ProjectSetup, proposed: ProjectSetup): Promise<ProjectSetup> => {
+        assertCurrent();
+        if (saving || !confirmedBaseline || setupFields.some(key => baseline[key] !== confirmedBaseline?.[key])) {
+          throw evidenceError('PROJECT_SETUP_NOT_SENT', 'Load current project settings before saving.');
+        }
+        const changes: Partial<Record<keyof ProjectSetup, string | null>> = {};
+        const expected: typeof changes = {};
+        const keys = setupFields.filter(key => proposed[key] !== baseline[key]);
+        for (const key of keys) { changes[key] = proposed[key]; expected[key] = baseline[key]; }
+        if (!keys.length) throw evidenceError('PROJECT_SETUP_NOT_SENT', 'Nothing was sent.');
+        saving = true;
+        try {
+          const online = await checkOnlineStatus();
+          assertCurrent();
+          if (!online) throw evidenceError('PROJECT_SETUP_NOT_SENT', 'Offline. Nothing was sent or queued.');
+          // After dispatch, only a valid matching response or an explicit read
+          // can authorize a new write. A timeout can follow a successful commit.
+          confirmedBaseline = null;
+          let response;
+          try {
+            response = await this.client.patch<unknown>(endpoint, { changes, expected }, config);
+          } catch (caught: any) {
+            assertCurrent();
+            if (caught?.code === 'PROJECT_SETUP_STALE') throw caught;
+            if (caught?.response?.status === 409) {
+              throw evidenceError('PROJECT_SETUP_CONFLICT', 'Project settings changed. Load current values before trying again.');
+            }
+            if ([401, 403, 404].includes(caught?.response?.status)) {
+              throw evidenceError('PROJECT_SETUP_ACCESS', 'These project settings are no longer available.');
+            }
+            throw evidenceError('PROJECT_SETUP_UNCERTAIN', 'Save not confirmed. Load current values before trying again.');
+          }
+          assertCurrent();
+          const confirmed = decodeProjectSetup(response.data);
+          if (keys.some(key => confirmed[key] !== changes[key])) {
+            throw evidenceError('PROJECT_SETUP_UNCERTAIN', 'Save not confirmed. Load current values before trying again.');
+          }
+          confirmedBaseline = { ...confirmed };
+          return confirmed;
+        } finally {
+          saving = false;
+        }
+      },
+    };
   }
 
   async getProjectFiles(projectId: string, owner: { id: string; companyId: string; role: string }, current: () => boolean): Promise<{ data: unknown; isSessionCurrent: () => boolean }> {

@@ -47,6 +47,25 @@ export function confirmedProject(data: any, id?: string, archived?: boolean): bo
   } catch { return false; }
 }
 
+export type ProjectSetup = { deadline_date: string | null; work_expectations: string | null };
+export type ProjectSetupDiff = Partial<ProjectSetup>;
+export function projectSetupDiff(previous: ProjectSetup, proposed: ProjectSetup) {
+  const changes: ProjectSetupDiff = {}, expected: ProjectSetupDiff = {};
+  for (const key of ['deadline_date', 'work_expectations'] as const) {
+    if (previous[key] !== proposed[key]) { changes[key] = proposed[key]; expected[key] = previous[key]; }
+  }
+  return { changes, expected };
+}
+function readProjectSetup(data: any): ProjectSetup {
+  const value = data?.settings;
+  if (data?.success !== true || !value || Array.isArray(value)
+    || !(value.deadline_date === null || (typeof value.deadline_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value.deadline_date) && value.deadline_date.length === 10))
+    || !(value.work_expectations === null || (typeof value.work_expectations === 'string' && [...value.work_expectations].length <= 2000))) {
+    throw failure('PROJECT_UNCERTAIN', 'Project settings were not confirmed.');
+  }
+  return { deadline_date: value.deadline_date, work_expectations: value.work_expectations };
+}
+
 // Immutable credentials and auth-generation fences apply before dispatch and
 // after both response and body. Unlike the generic api, an old page cannot
 // redirect a newer visit on 401/402, even under the same signed-in account.
@@ -85,6 +104,20 @@ export function openProjectSession(owner: ProjectOwner, viewCurrent: () => boole
     setRoster: async (projectId: string, memberId: string, assigned: boolean) => {
       const response = await request(`/api/projects/${encodeURIComponent(projectId)}/roster/${encodeURIComponent(memberId)}`, assigned ? 'PUT' : 'DELETE', undefined, true);
       if (response?.success !== true || response.assigned !== assigned) throw failure('PROJECT_UNCERTAIN', 'Assignment not confirmed.');
+    },
+    loadSetup: async (id: string) => {
+      if (!canManageProjects(captured)) throw failure('PROJECT_ACCESS_CHANGED', 'Manager access is required to view project settings.', 403);
+      return readProjectSetup(await request(`/api/projects/${encodeURIComponent(id)}/setup`, 'GET', undefined, true));
+    },
+    saveSetup: async (id: string, previous: ProjectSetup, proposed: ProjectSetup) => {
+      const payload = projectSetupDiff(previous, proposed);
+      if (!Object.keys(payload.changes).length) throw failure('PROJECT_NOT_SENT', 'No project settings changed.');
+      try {
+        return readProjectSetup(await request(`/api/projects/${encodeURIComponent(id)}/setup`, 'PATCH', payload, true));
+      } catch (error: any) {
+        if (error?.status === 409) throw failure('PROJECT_SETUP_CONFLICT', 'Project settings changed. Reload before saving.', 409);
+        throw error;
+      }
     },
     list: async (archived: boolean) => readProjects(await request(`/api/projects?archived=${archived}`), archived),
     setArchived: (id: string, archived: boolean) => request(`/api/projects/${encodeURIComponent(id)}${archived ? '' : '/restore'}`, archived ? 'DELETE' : 'POST'),

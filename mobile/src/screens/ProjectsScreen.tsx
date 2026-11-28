@@ -1,15 +1,16 @@
 import { useLang } from '../context/LanguageContext';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {checkOnlineStatus} from '../services/offlineService';
+import { ProjectSetupModal } from '../components/ProjectSetupModal';
 import { AdaptiveModal as Modal } from '../components/AdaptiveModal';
 import { ProjectRosterModal } from '../components/ProjectRosterModal';
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   View, Text, StyleSheet, FlatList, TouchableOpacity,
   Alert, ActivityIndicator, RefreshControl,
   TextInput,  ScrollView,
 } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { api } from '../services/api';
 import { MaterialIcons } from '@expo/vector-icons';
 import { useAuth } from '../context/AuthContext';
@@ -35,6 +36,11 @@ function ProjectsContent() {
   const [rosterProject, setRosterProject] = useState<{id: string; name: string} | null>(null);
   useEffect(() => navigation.addListener('blur', () => setRosterProject(null)), [navigation]);
   const [projects, setProjects] = useState<any[]>([]);
+  type SetupTarget = { project: { id: string; name: string }; sessionCurrent: () => boolean };
+  const [setup, setSetup] = useState<SetupTarget | null>(null);
+  const setupTarget = useRef<SetupTarget | null>(null);
+  const clearSetup = useCallback(() => { setupTarget.current = null; setSetup(null); }, []);
+  useFocusEffect(useCallback(() => clearSetup, [clearSetup]));
   const [showArchived, setShowArchived] = useState(false);
   const archiveView = useRef(false);
   const [loading, setLoading] = useState(true);
@@ -76,6 +82,7 @@ function ProjectsContent() {
 
   const changeArchiveView = (archived: boolean) => {
     if (!mounted.current || saveLock.current || archiveView.current === archived) return;
+    clearSetup(); setRosterProject(null);
     archiveView.current = archived;
     requestId.current++;
     setShowArchived(archived);
@@ -210,6 +217,18 @@ function ProjectsContent() {
     setModalVisible(true);
   };
 
+  const openSetup = (project: any) => {
+    if (!mounted.current || !user?.id || !user.companyId || !canManage || !navigation.isFocused()
+      || archiveView.current || project.archived_at || modalVisible || saveLock.current || setupTarget.current || !!rosterProject
+      || !projects.includes(project) || typeof project.id !== 'string') return;
+    const sessionCurrent = api.captureSessionGuard();
+    if (!sessionCurrent()) return;
+    const target = { project: { id: project.id, name: project.name }, sessionCurrent };
+    setupTarget.current = target; setSetup(target);
+  };
+  const setupCurrent = (target: SetupTarget) => mounted.current && setupTarget.current === target
+    && target.sessionCurrent() && navigation.isFocused() && !archiveView.current;
+
   const openProjectFiles = (project: any) => {
     if (!mounted.current || !user?.id || !user.companyId) return;
     navigation.navigate('ProjectFiles', { projectId: project.id, projectName: project.name, ownerId: user.id, companyId: user.companyId });
@@ -242,9 +261,15 @@ function ProjectsContent() {
       </View>
       {canManage && !item.archived_at && <TouchableOpacity accessibilityRole="button" disabled={saving}
         accessibilityLabel={t('Project team for {name}', {name: item.name})} style={styles.filesButton}
-        onPress={() => { if (mounted.current && !saveLock.current) setRosterProject({id: item.id, name: item.name}); }}>
+        onPress={() => { if (mounted.current && !saveLock.current && !setupTarget.current) setRosterProject({id: item.id, name: item.name}); }}>
         <MaterialIcons name="group" size={20} color="#00D4FF" />
         <Text style={styles.filesText}>{t('Project team')}</Text>
+      </TouchableOpacity>}
+      {canManage && !item.archived_at && <TouchableOpacity accessibilityRole="button"
+        accessibilityLabel={t('Project setup for {name}', { name: item.name })}
+        disabled={saving || modalVisible || !!setup} style={styles.filesButton} onPress={() => openSetup(item)}>
+        <MaterialIcons name="tune" size={20} color="#00D4FF" />
+        <Text style={styles.filesText}>{t('Project setup')}</Text>
       </TouchableOpacity>}
       <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('View files for {name}', {name: item.name})}
         style={styles.filesButton}
@@ -309,6 +334,11 @@ function ProjectsContent() {
       {rosterProject && canManage && user?.companyId && <ProjectRosterModal
         key={rosterProject.id} owner={{id: user.id, companyId: user.companyId, role: user.role}}
         project={rosterProject} close={() => setRosterProject(null)} />}
+      {setup && canManage && user?.companyId && setupCurrent(setup) &&
+        <ProjectSetupModal project={setup.project}
+          owner={{ id: user.id, companyId: user.companyId, role: user.role }}
+          isCurrent={() => setupCurrent(setup)} onClose={() => { if (setupTarget.current === setup) clearSetup(); }} />}
+
       {/* Modal for Create/Edit */}
       <Modal visible={modalVisible && canManage} onRequestClose={() => setModalVisible(false)} animationType="slide" transparent>
         <View style={styles.modalOverlay}>

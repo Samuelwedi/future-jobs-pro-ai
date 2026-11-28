@@ -5,6 +5,7 @@ import fs from 'fs';
 import { PoolClient, QueryResult } from 'pg';
 import { pool } from '../config/database';
 import { verifyToken } from '../utils/auth';
+import { parseProjectSetupChanges } from '../utils/projectSetupValidation';
 
 const router = express.Router();
 const projectManagers = new Set(['boss', 'manager', 'admin']);
@@ -39,10 +40,10 @@ function requireProjectManager(current: Actor): void {
 
 // Lock the current user until commit so role, company and active state cannot
 // change between authorization and a project write. UPDATE locks the project row.
-async function managedWrite(req: Request, write: (client: PoolClient, current: Actor) => Promise<QueryResult>): Promise<QueryResult> {
+async function managedWrite(req: Request, write: (client: PoolClient, current: Actor) => Promise<QueryResult>, readCommitted = false): Promise<QueryResult> {
   const client = await pool.connect();
   try {
-    await client.query('BEGIN');
+    await client.query(readCommitted ? 'BEGIN ISOLATION LEVEL READ COMMITTED' : 'BEGIN');
     const current = await actor(req, client);
     requireProjectManager(current);
     const result = await write(client, current);
@@ -115,6 +116,102 @@ router.get('/active', async (req: Request, res: Response) => {
     res.json({ success: true, projects: result.rows });
   } catch (error: any) {
     sendError(res, error);
+  }
+});
+
+// Keep these manager-only settings out of legacy project list/update responses.
+const setupKeys = ['deadline_date', 'work_expectations'] as const;
+
+function setupError(status: number, message: string) {
+  return Object.assign(new Error(message), { status });
+}
+
+function requireSetupScope(req: Request, current: Actor) {
+  if(req.get('X-Project-Actor')!==current.id || req.get('X-Project-Company')!==current.companyId){
+    throw setupError(403,'Project account changed. Reopen the project.');
+  }
+}
+async function lockSetupProject(client: PoolClient, projectId: string, companyId: string) {
+  // Use a separate statement before reading the side table. A blocked waiter
+  // then reads fresh settings at READ COMMITTED, even if only the side table changed.
+  const project = await client.query(
+    'SELECT id FROM projects WHERE id = $1 AND company_id = $2 AND archived_at IS NULL FOR UPDATE',
+    [projectId, companyId],
+  );
+  if (!project.rowCount) throw setupError(404, 'Project not found');
+}
+
+async function readProjectSetup(client: PoolClient, projectId: string, companyId: string): Promise<QueryResult> {
+  const result = await client.query(
+    `SELECT to_char(s.deadline_date, 'YYYY-MM-DD') AS deadline_date, s.work_expectations
+     FROM projects p
+     LEFT JOIN project_setup_settings s ON s.project_id = p.id AND s.company_id = p.company_id
+     WHERE p.id = $1 AND p.company_id = $2 AND p.archived_at IS NULL`,
+    [projectId, companyId],
+  );
+  if (!result.rowCount) throw setupError(404, 'Project not found');
+  return result;
+}
+
+function sendSetupError(res: Response, error: any) {
+  if (error?.code === '42P01') return sendError(res, setupError(503, 'Project settings are unavailable'));
+  if (!error?.status && error?.code) return sendError(res, setupError(500, 'Project settings request failed'));
+  return sendError(res, error);
+}
+
+router.get('/:id/setup', async (req: Request, res: Response) => {
+  res.set('Cache-Control', 'private, no-store');
+  try {
+    const projectId = String(req.params.id);
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(projectId)) throw setupError(404, 'Project not found');
+    const result = await managedWrite(req, async (client, current) => {
+      requireSetupScope(req,current);
+      await lockSetupProject(client, projectId, current.companyId);
+      return readProjectSetup(client, projectId, current.companyId);
+    }, true);
+    res.json({ success: true, settings: result.rows[0] });
+  } catch (error) {
+    sendSetupError(res, error);
+  }
+});
+
+router.patch('/:id/setup', async (req: Request, res: Response) => {
+  res.set('Cache-Control', 'private, no-store');
+  try {
+    const projectId = String(req.params.id);
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(projectId)) throw setupError(404, 'Project not found');
+    const result = await managedWrite(req, async (client, current) => {
+      requireSetupScope(req,current);
+      const { changes, expected } = parseProjectSetupChanges(req.body?.changes, req.body?.expected);
+      const changedKeys = setupKeys.filter(key => changes[key] !== undefined);
+      if (!changedKeys.length) throw setupError(400, 'No project settings to change');
+      await lockSetupProject(client, projectId, current.companyId);
+      const snapshot = await readProjectSetup(client, projectId, current.companyId);
+      const actual = snapshot.rows[0];
+      if (changedKeys.some(key => actual[key] !== expected[key])) {
+        throw setupError(409, 'Project settings changed. Reload before saving.');
+      }
+      const date = changes.deadline_date === undefined ? actual.deadline_date : changes.deadline_date;
+      const expectations = changes.work_expectations === undefined ? actual.work_expectations : changes.work_expectations;
+      if (date === null && expectations === null) {
+        await client.query('DELETE FROM project_setup_settings WHERE project_id = $1 AND company_id = $2', [projectId, current.companyId]);
+        return readProjectSetup(client, projectId, current.companyId);
+      }
+      const saved = await client.query(
+        `INSERT INTO project_setup_settings (project_id, company_id, deadline_date, work_expectations)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (project_id, company_id) DO UPDATE
+         SET deadline_date = EXCLUDED.deadline_date, work_expectations = EXCLUDED.work_expectations
+         WHERE project_setup_settings.company_id = EXCLUDED.company_id
+         RETURNING to_char(deadline_date, 'YYYY-MM-DD') AS deadline_date, work_expectations`,
+        [projectId, current.companyId, date, expectations],
+      );
+      if (!saved.rowCount) throw setupError(404, 'Project not found');
+      return saved;
+    }, true);
+    res.json({ success: true, settings: result.rows[0] });
+  } catch (error) {
+    sendSetupError(res, error);
   }
 });
 

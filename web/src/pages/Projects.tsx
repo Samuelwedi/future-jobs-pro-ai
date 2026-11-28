@@ -12,8 +12,8 @@ import {
 } from '@mui/icons-material';
 import { getAuthRevision } from '../services/authSession';
 import {
-  canManageProjects, confirmedProject, openProjectSession, projectOwnerKey, readProjectOwner,
-  type Project, type ProjectOwner, type ProjectStatus, type RosterMember,
+  canManageProjects, confirmedProject, openProjectSession, projectOwnerKey, projectSetupDiff, readProjectOwner,
+  type Project, type ProjectOwner, type ProjectSetup, type ProjectStatus, type RosterMember,
 } from '../services/projectSession';
 
 const uncertainSaveNotice = 'Save not confirmed. Nothing will retry automatically. Your draft is kept on this page. Check the project list, and copy any edits you need before reopening Projects to save again.';
@@ -61,6 +61,10 @@ export default function Projects() {
     && browserRouteKey() === route && getAuthRevision() === authEpoch && projectOwnerKey(readProjectOwner()) === projectOwnerKey(owner)} />;
 }
 
+type SetupDraft = {
+  project: Project; baseline: ProjectSetup | null; proposed: ProjectSetup | null;
+  busy: boolean; reviewRequired: boolean; message: string;
+};
 type ArchiveAttempt = { id: string; name: string; archived: boolean };
 function OwnedProjects({ owner, scopeCurrent }: { owner: ProjectOwner; scopeCurrent: () => boolean }) {
   const navigate = useNavigate();
@@ -71,6 +75,9 @@ function OwnedProjects({ owner, scopeCurrent }: { owner: ProjectOwner; scopeCurr
   const mutation = useRef<object | null>(null), pendingArchive = useRef<ArchiveAttempt | null>(null);
   const uncertainSave = useRef(false);
   const draft = useRef({ instance: null as object | null, open: false, editing: null as Project | null, form: { ...emptyForm }, revision: 0 });
+  const setupRef = useRef<SetupDraft | null>(null);
+  const [setup, setSetup] = useState<SetupDraft | null>(null);
+  const showSetup = (next: SetupDraft | null) => { setupRef.current = next; setSetup(next); };
   const [projects, setProjects] = useState<Project[]>([]);
   const [showArchived, setShowArchived] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -104,7 +111,7 @@ function OwnedProjects({ owner, scopeCurrent }: { owner: ProjectOwner; scopeCurr
     closeRoster();
     denied.current = true; sequence.current++; rows.current = []; pendingArchive.current = null; uncertainSave.current = false;
     draft.current = { instance: null, open: false, editing: null, form: { ...emptyForm }, revision: draft.current.revision + 1 };
-    setProjects([]); setDialogOpen(false); setForm(emptyForm); setEditing(null); setQuery(''); setStatusFilter('all'); setLoading(false); setSaving(false); setUncertain(false); setNotice('');
+    showSetup(null); setProjects([]); setDialogOpen(false); setForm(emptyForm); setEditing(null); setQuery(''); setStatusFilter('all'); setLoading(false); setSaving(false); setUncertain(false); setNotice('');
     setError('Your project access changed. Reopen Projects or sign in again.');
   };
   const session = () => {
@@ -167,7 +174,7 @@ function OwnedProjects({ owner, scopeCurrent }: { owner: ProjectOwner; scopeCurr
         else { uncertainSave.current = true; setError(''); }
         setSaving(false);
       }
-      closeRoster(); mutation.current = null; leave();
+      showSetup(null); closeRoster(); mutation.current = null; leave();
     };
     const restore = (event: PageTransitionEvent) => {
       if (!event.persisted || !pageHidden.current || !mounted.current || !scopeCurrent()) return;
@@ -186,7 +193,7 @@ function OwnedProjects({ owner, scopeCurrent }: { owner: ProjectOwner; scopeCurr
 
   const changeArchiveView = (archived: boolean) => {
     if (!canAct() || mutation.current || archiveView.current === archived) return;
-    closeRoster(); archiveView.current = archived; sequence.current++; rows.current = [];
+    showSetup(null); closeRoster(); archiveView.current = archived; sequence.current++; rows.current = [];
     setShowArchived(archived); setProjects([]); setNotice(''); void loadProjects();
   };
   const refresh = () => pendingArchive.current ? void reconcileArchive() : void loadProjects();
@@ -196,7 +203,7 @@ function OwnedProjects({ owner, scopeCurrent }: { owner: ProjectOwner; scopeCurr
     return matchesQuery && (statusFilter === 'all' || project.status === statusFilter);
   }), [projects, query, statusFilter]);
 
-  const canWrite = () => canAct() && canManage && !mutation.current && !pendingArchive.current && !uncertainSave.current;
+  const canWrite = () => canAct() && canManage && !setupRef.current && !mutation.current && !pendingArchive.current && !uncertainSave.current;
   const refreshRoster = async (view: RosterView | null, change?: RosterMember) => {
     const generation = epoch.current;
     if (!view || rosterView.current !== view || !canWrite() || view.busy ||
@@ -234,6 +241,68 @@ function OwnedProjects({ owner, scopeCurrent }: { owner: ProjectOwner; scopeCurr
   };
   const visibleRoster = rosterMembers.filter(member =>
     !rosterQuery.trim() || (member.name || '').toLocaleLowerCase().includes(rosterQuery.trim().toLocaleLowerCase()));
+  const readSetup = async (snapshot: SetupDraft) => {
+    if (!canAct() || setupRef.current !== snapshot) return;
+    const pending = { ...snapshot, busy: true, message: '' };
+    showSetup(pending);
+    const transport = session();
+    try {
+      const actual = await transport.loadSetup(pending.project.id);
+      if (!transport.isCurrent() || setupRef.current !== pending) return;
+      // After a conflict or uncertain save, show current confirmed values. Do
+      // not silently overwrite server fields or reapply the previous draft.
+      showSetup({ ...pending, baseline: actual, proposed: actual, busy: false, reviewRequired: false });
+    } catch (caught: any) {
+      if (!transport.isCurrent() || setupRef.current !== pending) return;
+      if (caught.code === 'PROJECT_ACCESS_CHANGED') accessChanged();
+      else showSetup({ ...pending, busy: false, reviewRequired: true, message: 'Current settings could not be loaded. Try loading them again.' });
+    }
+  };
+  const openSetup = (project: Project) => {
+    if (!canWrite() || draft.current.open || rosterView.current || project.archived_at || !rows.current.includes(project)) return;
+    const initial = { project, baseline: null, proposed: null, busy: false, reviewRequired: false, message: '' };
+    showSetup(initial); void readSetup(initial);
+  };
+  const changeSetup = (field: keyof ProjectSetup, value: string) => {
+    if (!canAct() || !setup || setupRef.current !== setup || setup.busy || setup.reviewRequired || !setup.proposed) return;
+    showSetup({ ...setup, proposed: { ...setup.proposed, [field]: value } });
+  };
+  const closeSetup = () => {
+    if (!canAct() || !setup || setupRef.current !== setup || setup.busy) return;
+    showSetup(null);
+  };
+  const saveSetup = async () => {
+    if (!canAct() || !canManage || !setup || setupRef.current !== setup || setup.busy || setup.reviewRequired || !setup.baseline || !setup.proposed) return;
+    const proposed = {
+      deadline_date: setup.proposed.deadline_date || null,
+      work_expectations: (setup.proposed.work_expectations ?? '') === (setup.baseline.work_expectations ?? '')
+        ? setup.baseline.work_expectations : setup.proposed.work_expectations?.trim() || null,
+    };
+    if (!Object.keys(projectSetupDiff(setup.baseline, proposed).changes).length) return;
+    if ([...(proposed.work_expectations || '')].length > 2000) {
+      showSetup({ ...setup, message: 'Work expectations must be 2,000 characters or fewer.' }); return;
+    }
+    const pending = { ...setup, busy: true, message: '' }; showSetup(pending);
+    const transport = session();
+    try {
+      const saved = await transport.saveSetup(setup.project.id, setup.baseline, proposed);
+      if (!transport.isCurrent() || setupRef.current !== pending) return;
+      const wanted = projectSetupDiff(setup.baseline, proposed).changes;
+      const keys = Object.keys(wanted) as (keyof ProjectSetup)[];
+      if (keys.some(key => saved[key] !== wanted[key])) {
+        showSetup({ ...pending, busy: false, reviewRequired: true, message: 'Save not confirmed. Load current values before trying again. Reloading replaces the draft.' }); return;
+      }
+      showSetup({ ...pending, baseline: saved, proposed: saved, busy: false });
+      setNotice('Project settings saved');
+    } catch (caught: any) {
+      if (!transport.isCurrent() || setupRef.current !== pending) return;
+      if (caught.code === 'PROJECT_ACCESS_CHANGED') accessChanged();
+      else if (caught.code === 'PROJECT_NOT_SENT') showSetup({ ...pending, busy: false, message: caught.message });
+      else showSetup({ ...pending, busy: false, reviewRequired: true, message: caught.code === 'PROJECT_SETUP_CONFLICT'
+        ? 'Someone changed these settings. Load current values before trying again. Reloading replaces the draft.'
+        : 'Save not confirmed. Load current values before trying again. Reloading replaces the draft.' });
+    }
+  };
   const openCreate = () => {
     if (!canWrite() || draft.current.open || rosterView.current) return;
     draft.current = { instance: {}, open: true, editing: null, form: { ...emptyForm }, revision: draft.current.revision + 1 };
@@ -434,8 +503,9 @@ function OwnedProjects({ owner, scopeCurrent }: { owner: ProjectOwner; scopeCurr
                           onClick={() => openRoster(project)} sx={{color:'#00D4FF'}}>Project team</Button>
                       </Box>}
                     </CardContent>
-                    <CardActions sx={{ px: 2, pb: 2, justifyContent: 'space-between' }}>
+                    <CardActions sx={{ px: 2, pb: 2, justifyContent: 'space-between', flexWrap: 'wrap', rowGap: .5 }}>
                       <Button startIcon={<FolderOutlined />} onClick={() => openWorkspace(project)} sx={{ color: '#00D4FF' }}>Open workspace</Button>
+                      {canManage && !project.archived_at && <Button disabled={saving || uncertain || Boolean(setup) || dialogOpen || uncertainSave.current} onClick={() => openSetup(project)}>Project setup</Button>}
                       {canManage && <Box><IconButton disabled={saving || uncertain || uncertainSave.current} aria-label="Edit project" onClick={() => openEdit(project)} sx={{ color: '#A9B7C6' }}><EditOutlined /></IconButton><IconButton disabled={saving || uncertain || uncertainSave.current} aria-label={project.archived_at ? 'Restore project' : 'Archive project'} onClick={() => void changeProjectArchive(project, !project.archived_at)} sx={{ color: project.archived_at ? '#00D4FF' : '#E37A7A' }}>{project.archived_at ? <RestoreOutlined /> : <ArchiveOutlined />}</IconButton></Box>}
                     </CardActions>
                   </Card>
@@ -484,6 +554,23 @@ function OwnedProjects({ owner, scopeCurrent }: { owner: ProjectOwner; scopeCurr
           </Stack>
         </DialogContent>
         <DialogActions sx={{ p: 2 }}><Button onClick={closeDialog} disabled={saving} sx={{ color: '#AAB6C4' }}>Cancel</Button><Button variant="contained" onClick={() => void saveProject()} disabled={saving || uncertain || uncertainSave.current} sx={{ bgcolor: '#00D4FF', color: '#031016', fontWeight: 800 }}>{saving ? 'Saving…' : 'Save project'}</Button></DialogActions>
+      </Dialog>
+      <Dialog open={Boolean(setup)} onClose={closeSetup} fullWidth maxWidth="sm" aria-labelledby="project-setup-title">
+        <DialogTitle id="project-setup-title">Project setup{setup ? `: ${setup.project.name}` : ''}</DialogTitle>
+        <DialogContent>
+          {setup?.message && <Alert severity="warning" sx={{ mb: 2 }}>{setup.message}</Alert>}
+          {setup?.busy && <LinearProgress aria-label="Working on project setup" sx={{ mb: 2 }} />}
+          {setup?.proposed && <Stack spacing={2} mt={1}>
+            <TextField type="date" label="Project deadline" InputLabelProps={{ shrink: true }} value={setup.proposed.deadline_date || ''} disabled={setup.busy || setup.reviewRequired} onChange={e => changeSetup('deadline_date', e.target.value)} />
+            <TextField label="Work expectations" multiline minRows={4} helperText="Optional. Visible only to bosses, managers and admins." value={setup.proposed.work_expectations || ''} disabled={setup.busy || setup.reviewRequired} onChange={e => changeSetup('work_expectations', e.target.value)} />
+          </Stack>}
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={closeSetup} disabled={setup?.busy}>Close setup</Button>
+          {setup?.reviewRequired
+            ? <Button onClick={() => void readSetup(setup)} disabled={setup.busy}>Load current settings</Button>
+            : <Button variant="contained" onClick={() => void saveSetup()} disabled={!setup?.baseline || setup.busy}>Save setup</Button>}
+        </DialogActions>
       </Dialog>
       <Snackbar open={Boolean(notice)} autoHideDuration={3500} onClose={() => { if (isCurrent()) setNotice(''); }} message={notice} />
     </Box>

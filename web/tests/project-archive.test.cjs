@@ -44,7 +44,7 @@ function fixture({ sharedValues, initialUser = owner } = {}) {
     Event: class { constructor(type) { this.type = type; } }, CustomEvent: class { constructor(type, extra) { this.type = type; Object.assign(this, extra); } }, console: { error() {} },
     fetch(url, init = {}) {
       const wait = deferred(), request = { ...wait, url, init, body: init.body ? JSON.parse(init.body) : undefined };
-      (['POST', 'PUT', 'DELETE'].includes(init.method) ? f.posts : f.reads).push(request);
+      (['POST', 'PUT', 'DELETE', 'PATCH'].includes(init.method) ? f.posts : f.reads).push(request);
       init.signal?.addEventListener('abort', () => wait.reject(Object.assign(Error('Aborted'), { name: 'AbortError' })));
       return wait.promise;
     } };
@@ -366,4 +366,123 @@ test('roster payload rejects duplicate or malformed rows and discards extraneous
  for(const members of [[valid,valid],[{...valid,assigned:1}],[{...valid,role:'owner'}],[{...valid,name:45}]]) {
   assert.throws(()=>f.projects.readProjectRoster({success:true,members}),/could not be verified/);
  }
+});
+test('project setup transport sends only changed fields and preserves explicit clear', async () => {
+  const f = fixture(); await f.ready();
+  const session = f.projects.openProjectSession(f.projects.readProjectOwner(), () => true);
+  const old = {deadline_date:'2028-02-29', work_expectations:'Keep this'};
+  const before = session.loadSetup('id /encoded');
+  assert.match(f.reads.at(-1).url, /id%20%2Fencoded\/setup$/);
+  assert.equal(f.reads.at(-1).init.cache,'no-store');
+  f.reads.at(-1).resolve(response(200,{success:true,settings:old}));
+  const loaded = await before;
+  assert.equal(loaded.work_expectations,'Keep this');
+  const work = session.saveSetup('id /encoded',loaded,{...loaded,deadline_date:null});
+  assert.deepEqual(f.posts.at(-1).body,{changes:{deadline_date:null},expected:{deadline_date:'2028-02-29'}});
+  assert.equal(f.posts.at(-1).init.method,'PATCH');
+  f.posts.at(-1).resolve(response(200,{success:true,settings:{...old,deadline_date:null}}));
+  assert.equal((await work).deadline_date,null);
+  await assert.rejects(session.saveSetup('id',old,old),{code:'PROJECT_NOT_SENT'});
+  assert.equal(f.posts.length,1);
+});
+
+test('project setup exposes conflict and rejects stale or incomplete readbacks', async () => {
+  const f = fixture(); await f.ready();
+  let current = true;
+  const session = f.projects.openProjectSession(f.projects.readProjectOwner(), () => current);
+  const blank = {deadline_date:null,work_expectations:null};
+  const conflict = session.saveSetup('id',blank,{...blank,work_expectations:'A draft'});
+  f.posts.at(-1).resolve(response(409,{success:false}));
+  await assert.rejects(conflict,{code:'PROJECT_SETUP_CONFLICT',status:409});
+  const oldBackend = session.loadSetup('id');
+  f.reads.at(-1).resolve(response(200,{success:true}));
+  await assert.rejects(oldBackend,{code:'PROJECT_UNCERTAIN'});
+  const read = session.loadSetup('id'); current = false;
+  f.reads.at(-1).resolve(response(200,{success:true,settings:blank}));
+  await assert.rejects(read,{code:'PROJECT_STALE'});
+  const employee = fixture({initialUser:{...owner,role:'worker'}}); await employee.ready();
+  const blocked = employee.projects.openProjectSession(employee.projects.readProjectOwner(),()=>true);
+  const reads = employee.reads.length;
+  await assert.rejects(blocked.loadSetup('id'),{code:'PROJECT_ACCESS_CHANGED',status:403});
+  assert.equal(employee.reads.length,reads);
+});
+
+test('manager edits and reopens setup independently of base project save', async () => {
+  const f = fixture(); await f.ready();
+  f.button('Project setup').onClick(); await f.flush();
+  const load = f.reads.at(-1); assert.match(load.url,/project-1\/setup$/);
+  load.resolve(response(200,{success:true,settings:{deadline_date:null,work_expectations:null}})); await f.flush();
+  f.change('Project deadline','2028-02-29');
+  f.change('Work expectations','  Install the sample fixture.  ');
+  const submit = f.button('Save setup').onClick;
+  submit(); submit();
+  assert.equal(f.posts.length,1);
+  assert.equal(f.posts[0].init.method,'PATCH');
+  assert.deepEqual(f.posts[0].body,{changes:{deadline_date:'2028-02-29',work_expectations:'Install the sample fixture.'},expected:{deadline_date:null,work_expectations:null}});
+  f.posts[0].resolve(response(200,{success:true,settings:f.posts[0].body.changes})); await f.flush();
+  assert.match(f.text(),/Project settings saved/);
+  f.button('Close setup').onClick(); f.render();
+  assert.equal(f.input('Project deadline'),undefined);
+  f.button('Project setup').onClick(); await f.flush();
+  f.reads.at(-1).resolve(response(200,{success:true,settings:{deadline_date:'2028-02-29',work_expectations:'Install the sample fixture.'}})); await f.flush();
+  assert.equal(f.input('Project deadline').value,'2028-02-29');
+});
+
+test('conflicted setup retains draft until explicit read and never resubmits automatically', async () => {
+  const f = fixture(); await f.ready();
+  f.button('Project setup').onClick(); await f.flush();
+  f.reads.at(-1).resolve(response(200,{success:true,settings:{deadline_date:null,work_expectations:'before'}})); await f.flush();
+  f.change('Work expectations','my draft');
+  f.button('Save setup').onClick();
+  f.posts[0].resolve(response(409,{success:false})); await f.flush();
+  assert.equal(f.input('Work expectations').value,'my draft');
+  assert.equal(f.input('Work expectations').disabled,true);
+  assert.equal(f.button('Save setup'),undefined);
+  f.button('Load current settings').onClick(); await f.flush();
+  f.reads.at(-1).resolve(response(200,{success:true,settings:{deadline_date:null,work_expectations:'another manager'}})); await f.flush();
+  assert.equal(f.input('Work expectations').value,'another manager');
+  assert.equal(f.posts.length,1);
+});
+
+test('project settings disclosure is fenced after scope change', async () => {
+  const f = fixture(); await f.ready();
+  f.button('Project setup').onClick(); await f.flush();
+  const load=f.reads.at(-1);
+  f.route(); f.render();
+  load.resolve(response(200,{success:true,settings:{deadline_date:null,work_expectations:'old private scope'}})); await f.flush();
+  assert.equal(f.posts.length,0);
+  const employee=fixture({initialUser:{...owner,role:'worker'}}); await employee.ready();
+  assert.equal(employee.button('Project setup'),undefined);
+});
+
+test('date-only settings save never normalizes untouched expectations; uncertain write can only recover by read', async () => {
+  const f = fixture(); await f.ready();
+  f.button('Project setup').onClick(); await f.flush();
+  const previous = {deadline_date:'2028-02-29',work_expectations:'  Leave untouched  '};
+  f.reads.at(-1).resolve(response(200,{success:true,settings:previous})); await f.flush();
+  f.change('Project deadline','');
+  f.button('Save setup').onClick();
+  assert.deepEqual(f.posts.at(-1).body,{changes:{deadline_date:null},expected:{deadline_date:'2028-02-29'}});
+  f.posts.at(-1).reject(new Error('Connection lost after request')); await f.flush();
+  assert.match(f.text(),/Save not confirmed/);
+  assert.equal(f.input('Project deadline').disabled,true);
+  assert.equal(f.button('Save setup'),undefined);
+  f.button('Load current settings').onClick(); await f.flush();
+  f.reads.at(-1).resolve(response(200,{success:true,settings:{...previous,deadline_date:null}})); await f.flush();
+  assert.equal(f.input('Project deadline').value,'');
+  assert.equal(f.input('Work expectations').value,previous.work_expectations);
+  assert.equal(f.posts.length,1);
+});
+
+test('a settled old-route settings save cannot show success in a new project view', async () => {
+  const f = fixture(); await f.ready();
+  f.button('Project setup').onClick(); await f.flush();
+  f.reads.at(-1).resolve(response(200,{success:true,settings:{deadline_date:null,work_expectations:null}})); await f.flush();
+  f.change('Work expectations','Old pending edits');
+  f.button('Save setup').onClick();
+  const request = f.posts.at(-1);
+  f.route(); f.render();
+  request.resolve(response(200,{success:true,settings:{deadline_date:null,work_expectations:'Old pending edits'}})); await f.flush();
+  assert.doesNotMatch(f.text(),/Project settings saved|Old pending edits/);
+  assert.equal(f.posts.length,1);
 });
