@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Box, Container, Typography, Paper, Slider, IconButton, Button,
   CircularProgress, Alert, Card, CardContent, Grid,
@@ -171,6 +171,11 @@ export default function GPSPlayback() {
   };
 
   const currentPoint = points[currentIndex] || points[0];
+  // Cursor movement changes the marker, not the loaded trail geometry.
+  const trailGeometry = useMemo(() => ({
+    positions: points.map(({ latitude, longitude }): [number, number] => [latitude, longitude]),
+    totalDistance: points.length > 1 ? calculateTotalDistance(points) : 0,
+  }), [points]);
 
   if (loading) {
     return (
@@ -197,8 +202,6 @@ export default function GPSPlayback() {
     );
   }
 
-  const totalDistance = points.length > 1 ? calculateTotalDistance(points) : 0;
-
   return (
     <Container maxWidth="xl" sx={{ py: 4 }}>
       <Box sx={{ display: 'flex', alignItems: 'center', mb: 3 }}>
@@ -210,7 +213,7 @@ export default function GPSPlayback() {
         </Typography>
         <Box sx={{ flex: 1 }} />
         <Chip label={`${points.length} points`} sx={{ bgcolor: '#333', color: '#FFF' }} />
-        <Chip label={`${totalDistance.toFixed(2)} km`} sx={{ bgcolor: '#333', color: '#FFF', ml: 1 }} />
+        <Chip label={`${trailGeometry.totalDistance.toFixed(2)} km`} sx={{ bgcolor: '#333', color: '#FFF', ml: 1 }} />
       </Box>
 
       <Paper sx={{ height: 450, bgcolor: '#1A1A1A', border: '1px solid #333', position: 'relative' }}>
@@ -221,7 +224,7 @@ export default function GPSPlayback() {
           />
           {points.length > 1 && (
             <Polyline
-              positions={points.map(p => [p.latitude, p.longitude])}
+              positions={trailGeometry.positions}
               color="#00D4FF"
               weight={3}
               dashArray="5,5"
