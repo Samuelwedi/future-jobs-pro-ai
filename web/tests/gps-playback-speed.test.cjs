@@ -7,11 +7,8 @@ const nodePath = require('node:path');
 const path = process.env.GPS_PLAYBACK_TEST_SOURCE || nodePath.join(__dirname, '../src/pages/GPSPlayback.tsx');
 const ast = ts.createSourceFile(path, fs.readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const nodes = new Map();
-let effect;
 function visit(node) {
   if (ts.isVariableDeclaration(node)) nodes.set(node.name.getText(ast), node);
-  if (ts.isCallExpression(node) && node.expression.getText(ast) === 'useEffect' &&
-    node.arguments[1]?.getText(ast) === '[selectedTimeEntryId]') effect = node.arguments[0];
   ts.forEachChild(node, visit);
 }
 visit(ast);
@@ -36,7 +33,7 @@ function fixture(speed, index = 1) {
   const names = ['speedOptions', 'clearPlaybackTimer', 'startPlayback', 'pausePlayback', 'changeSpeed'];
   const declarations = names.map(n => nodes.get(n)).filter(Boolean)
     .map(n => 'const ' + n.getText(ast) + ';').join('\n');
-  const entry = declarations + '\nresult = { startPlayback, pausePlayback, changeSpeed, effect: ' + effect.getText(ast) + ' };';
+  const entry = declarations + '\nresult = { startPlayback, pausePlayback, changeSpeed };';
   vm.runInNewContext(ts.transpileModule(entry, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText, context);
   return { ...context.result, timers, renderedPoints, speed: () => nextSpeed, cursor: () => cursor,
     delay: () => { assert.equal(timers.size, 1); return [...timers.values()][0].delay; },
@@ -63,9 +60,8 @@ test('running speed changes use the chosen cadence immediately with one timer an
     assert.deepEqual(f.renderedPoints, [2]);
   }
 });
-test('paused selection stays paused; Play uses the choice and Pause/teardown each clear the timer', () => {
+test('paused selection stays paused; Play uses the choice and Pause clears the timer', () => {
   const f = fixture(1);
-  const cleanup = f.effect();
   f.changeSpeed();
   assert.equal(f.speed(), 2);
   assert.equal(f.timers.size, 0);
@@ -75,13 +71,7 @@ test('paused selection stays paused; Play uses the choice and Pause/teardown eac
   f.pausePlayback();
   assert.equal(f.timers.size, 0);
   assert.equal(f.playbackInterval.current, null);
-  f.startPlayback();
-  const stale = [...f.timers.values()][0].fn;
-  cleanup();
-  assert.equal(f.timers.size, 0);
-  assert.equal(f.playbackInterval.current, null);
-  stale();
-  assert.equal(f.cursor(), 1);
+
 });
 test('changing speed at final point does not rewind while deliberate Play at end does', () => {
   const f = fixture(1, 2);

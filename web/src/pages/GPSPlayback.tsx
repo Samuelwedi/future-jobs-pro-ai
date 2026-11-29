@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import {
   Box, Container, Typography, Paper, Slider, IconButton, Button,
   CircularProgress, Alert, Card, CardContent, Grid,
@@ -13,6 +13,7 @@ import 'leaflet/dist/leaflet.css';
 import L from 'leaflet';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { API_BASE } from '../services/api';
+import { captureAuthSession, getAuthRevision } from '../services/authSession';
 
 // Fix marker icons
 delete (L.Icon.Default.prototype as any)._getIconUrl;
@@ -35,68 +36,88 @@ interface GPSPoint {
   is_moving: boolean;
 }
 
-export default function GPSPlayback() {
-  const navigate = useNavigate();
-  const location = useLocation();
-  const { timeEntryId } = location.state || { timeEntryId: '' };
-  const token = localStorage.getItem('token') || '';
+const EMPTY_POINTS: GPSPoint[] = [];
+function subscribeToAuth(listener: () => void) {
+  window.addEventListener('auth-session-changed', listener);
+  return () => window.removeEventListener('auth-session-changed', listener);
+}
 
-  const [points, setPoints] = useState<GPSPoint[]>([]);
-  const [loading, setLoading] = useState(true);
+export default function GPSPlayback() {
+  const location = useLocation();
+  const authRevision = useSyncExternalStore(subscribeToAuth, getAuthRevision);
+  const token = localStorage.getItem('token') || '';
+  const timeEntryId = typeof location.state?.timeEntryId === 'string' ? location.state.timeEntryId : '';
+  if (!token) return <Alert severity="error">Sign in to view GPS trails.</Alert>;
+  return <GPSPlaybackSession key={JSON.stringify([authRevision, location.key, timeEntryId])}
+    token={token} timeEntryId={timeEntryId} authRevision={authRevision} />;
+}
+
+function GPSPlaybackSession({ token, timeEntryId, authRevision }: { token: string; timeEntryId: string; authRevision: number }) {
+  const navigate = useNavigate();
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
   const [mapCenter, setMapCenter] = useState<[number, number]>([45.4215, -75.6972]);
   const [mapZoom, setMapZoom] = useState(15);
   const [showDetails, setShowDetails] = useState(false);
-  const [selectedTimeEntryId,setSelectedTimeEntryId]=useState<string>(timeEntryId||'');
-  const [employees,setEmployees]=useState<any[]>([]);
-  const [selectedUserId,setSelectedUserId]=useState('');
-  const [history,setHistory]=useState<any[]>([]);
-
+  const [selectedTimeEntryId, setSelectedTimeEntryId] = useState(timeEntryId);
+  const [selectedUserId, setSelectedUserId] = useState('');
+  const [retry, setRetry] = useState(0);
+  const scope = useMemo(() => ({ selectedTimeEntryId, selectedUserId, retry }), [selectedTimeEntryId, selectedUserId, retry]);
+  type View =
+    | { scope: typeof scope; kind: 'error' }
+    | { scope: typeof scope; kind: 'trail'; points: GPSPoint[] }
+    | { scope: typeof scope; kind: 'history'; employees: any[]; history: any[] };
+  const [result, setResult] = useState<View | null>(null);
+  const view = result?.scope === scope ? result : null;
+  const points = view?.kind === 'trail' ? view.points : EMPTY_POINTS;
+  const employees = view?.kind === 'history' ? view.employees : [];
+  const history = view?.kind === 'history' ? view.history : [];
   const playbackInterval = useRef<ReturnType<typeof setInterval> | null>(null);
   const mapRef = useRef<any>(null);
-
   const speedOptions = [0.5, 1, 2, 4];
 
-  useEffect(() => {
-    if (selectedTimeEntryId) fetchGPSTrail(); else void loadHistory();
-    return clearPlaybackTimer;
-  }, [selectedTimeEntryId]);
-
-  const loadHistory=async(userId=selectedUserId)=>{
-    setLoading(true);try{
-      const end=new Date(),start=new Date(end.getTime()-30*86400000);
-      const [peopleResponse,historyResponse]=await Promise.all([
-        fetch(`${API_BASE}/api/gps/employees`,{headers:{Authorization:`Bearer ${token}`},cache:'no-store'}),
-        fetch(`${API_BASE}/api/gps/history?start=${encodeURIComponent(start.toISOString())}&end=${encodeURIComponent(end.toISOString())}${userId?`&userId=${encodeURIComponent(userId)}`:''}`,{headers:{Authorization:`Bearer ${token}`},cache:'no-store'}),
-      ]);
-      const people=await peopleResponse.json(),items=await historyResponse.json();
-      if(!peopleResponse.ok)throw new Error(people.message||'Employees could not be loaded');
-      if(!historyResponse.ok)throw new Error(items.message||'GPS history could not be loaded');
-      setEmployees(people.employees||[]);setHistory(items.history||[]);
-    }catch(cause:any){alert(cause.message||'Could not load GPS history');}finally{setLoading(false);}
-  };
-
-  const fetchGPSTrail = async () => {
-    try {
-      const res = await fetch(`${API_BASE}/api/gps/trail/${selectedTimeEntryId}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const data = await res.json();
-      const trail = data.trail?.points || [];
-      setPoints(trail);
-      if (trail.length > 0) {
-        const first = trail[0];
-        setMapCenter([first.latitude, first.longitude]);
+  useLayoutEffect(() => {
+    if (getAuthRevision() !== authRevision) return;
+    const controller = new AbortController();
+    const session = captureAuthSession();
+    const current = () => !controller.signal.aborted && session.isCurrent();
+    const options: RequestInit = { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store', signal: controller.signal };
+    clearPlaybackTimer();
+    setIsPlaying(false);
+    setCurrentIndex(0);
+    setResult(null);
+    async function load() {
+      try {
+        if (scope.selectedTimeEntryId) {
+          const res = await fetch(`${API_BASE}/api/gps/trail/${encodeURIComponent(scope.selectedTimeEntryId)}`, options);
+          if (!res.ok) throw new Error('Trail rejected');
+          const data = await res.json();
+          if (!current()) return;
+          if (data?.success !== true || !Array.isArray(data.trail?.points)) throw new Error('Invalid trail');
+          const trail: GPSPoint[] = data.trail.points;
+          if (trail.length) setMapCenter([trail[0].latitude, trail[0].longitude]);
+          setResult({ scope, kind: 'trail', points: trail });
+          return;
+        }
+        const end = new Date(), start = new Date(end.getTime() - 30 * 86400000);
+        const employee = scope.selectedUserId ? `&userId=${encodeURIComponent(scope.selectedUserId)}` : '';
+        const [peopleResponse, historyResponse] = await Promise.all([
+          fetch(`${API_BASE}/api/gps/employees`, options),
+          fetch(`${API_BASE}/api/gps/history?start=${encodeURIComponent(start.toISOString())}&end=${encodeURIComponent(end.toISOString())}${employee}`, options),
+        ]);
+        if (!peopleResponse.ok || !historyResponse.ok) throw new Error('History rejected');
+        const [people, items] = await Promise.all([peopleResponse.json(), historyResponse.json()]);
+        if (!current()) return;
+        if (!Array.isArray(people?.employees) || !Array.isArray(items?.history)) throw new Error('Invalid history');
+        setResult({ scope, kind: 'history', employees: people.employees, history: items.history });
+      } catch {
+        if (current()) setResult({ scope, kind: 'error' });
       }
-    } catch (e) {
-      console.error(e);
-      alert('Could not load GPS trail');
-    } finally {
-      setLoading(false);
     }
-  };
+    void load();
+    return () => { controller.abort(); clearPlaybackTimer(); };
+  }, [scope, token, authRevision]);
 
   const animateToPoint = (index: number) => {
     const point = points[index];
@@ -181,7 +202,7 @@ export default function GPSPlayback() {
     totalDistance: points.length > 1 ? calculateTotalDistance(points) : 0,
   }), [points]);
 
-  if (loading) {
+  if (!view) {
     return (
       <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '70vh' }}>
         <CircularProgress sx={{ color: '#00D4FF' }} />
@@ -189,9 +210,17 @@ export default function GPSPlayback() {
     );
   }
 
+  if (view.kind === 'error') {
+    return <Container maxWidth="lg" sx={{ py: 4 }}>
+      <Alert severity="error">{selectedTimeEntryId ? 'Could not load GPS trail.' : 'Could not load GPS history.'}</Alert>
+      <Button onClick={() => setRetry(previous => previous + 1)}>Retry</Button>
+      {selectedTimeEntryId && <Button onClick={() => setSelectedTimeEntryId('')}>Choose another shift</Button>}
+    </Container>;
+  }
+
   if (!selectedTimeEntryId) {
     return <Container maxWidth="lg" sx={{py:4}}><Typography variant="h4" color="white" fontWeight={900}>GPS trail history</Typography><Typography color="text.secondary" sx={{mb:3}}>Select an employee, then choose a recorded shift.</Typography>
-      <FormControl fullWidth sx={{mb:2}}><InputLabel>Employee</InputLabel><Select value={selectedUserId} label="Employee" onChange={e=>{const id=String(e.target.value);setSelectedUserId(id);void loadHistory(id);}}><MenuItem value="">All employees</MenuItem>{employees.map(employee=><MenuItem key={employee.id} value={employee.id}>{employee.first_name} {employee.last_name}</MenuItem>)}</Select></FormControl>
+      <FormControl fullWidth sx={{mb:2}}><InputLabel>Employee</InputLabel><Select value={selectedUserId} label="Employee" onChange={e=>setSelectedUserId(String(e.target.value))}><MenuItem value="">All employees</MenuItem>{employees.map(employee=><MenuItem key={employee.id} value={employee.id}>{employee.first_name} {employee.last_name}</MenuItem>)}</Select></FormControl>
       <Stack spacing={1}>{history.map(item=><Paper key={item.time_entry_id} onClick={()=>setSelectedTimeEntryId(item.time_entry_id)} sx={{p:2,bgcolor:'#151B23',border:'1px solid #303846',cursor:'pointer'}}><Typography color="white" fontWeight={800}>{item.first_name} {item.last_name}</Typography><Typography color="#00D4FF">{item.project_name||'Unassigned project'}</Typography><Typography color="text.secondary">{new Date(item.clock_in).toLocaleString()} · {item.point_count} GPS points</Typography></Paper>)}{!history.length&&<Alert severity="info">No GPS trails match this employee in the last 30 days.</Alert>}</Stack></Container>;
   }
 
@@ -209,7 +238,7 @@ export default function GPSPlayback() {
   return (
     <Container maxWidth="xl" sx={{ py: 4 }}>
       <Box sx={{ display: 'flex', alignItems: 'center', mb: 3 }}>
-        <IconButton onClick={() => timeEntryId?navigate(-1):setSelectedTimeEntryId('')} sx={{ color: '#FFF' }}>
+        <IconButton aria-label="Close GPS replay" onClick={() => timeEntryId?navigate(-1):setSelectedTimeEntryId('')} sx={{ color: '#FFF' }}>
           <Close />
         </IconButton>
         <Typography variant="h5" sx={{ color: '#FFF', fontWeight: 'bold', ml: 1 }}>
@@ -221,7 +250,7 @@ export default function GPSPlayback() {
       </Box>
 
       <Paper sx={{ height: 450, bgcolor: '#1A1A1A', border: '1px solid #333', position: 'relative' }}>
-        <MapContainer center={mapCenter} zoom={mapZoom} style={{ height: '100%', width: '100%' }} ref={mapRef}>
+        <MapContainer key={selectedTimeEntryId} center={mapCenter} zoom={mapZoom} style={{ height: '100%', width: '100%' }} ref={mapRef}>
           <TileLayer
             attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
             url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
