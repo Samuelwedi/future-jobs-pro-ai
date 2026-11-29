@@ -76,6 +76,41 @@ export function prepareVoice(receipt: Omit<VoiceReceipt, 'fileUri' | 'phase'>, s
     }
   });
 }
+export function replacePreparedVoiceMode(receipt: VoiceReceipt, requestKey: string, assertCurrent: () => void) {
+  const snapshot = JSON.parse(JSON.stringify(receipt)) as VoiceReceipt;
+  return exclusive(async () => {
+    assertCurrent();
+    const records = await read(snapshot.ownerId, snapshot.companyId); assertCurrent();
+    const old = records.find(record => same(record, snapshot));
+    if (!old || old.phase !== 'prepared' || old.mode !== 'audio-transcribed' || records.some(record => record.requestKey === requestKey)) {
+      throw new Error('Only a saved, unsent recording can change to audio only.');
+    }
+    const next: VoiceReceipt = { ...old, requestKey, mode: 'audio-only', fileUri: folder(old.ownerId, old.companyId) + requestKey + '.m4a' };
+    if (!valid(next, old.ownerId, old.companyId)) throw new Error('Recording details are incomplete.');
+    const source = await FileSystem.getInfoAsync(old.fileUri); assertCurrent();
+    if (!source.exists || source.isDirectory || !Number.isFinite(source.size) || source.size <= 0 || source.size > 100 * 1024 * 1024) {
+      throw new Error('Saved recording file is unavailable or invalid. It has not been submitted.');
+    }
+    const destination = await FileSystem.getInfoAsync(next.fileUri); assertCurrent();
+    if (destination.exists) throw new Error('Saved recording path already exists.');
+    let copied = false, persistenceAttempted = false;
+    try {
+      copied = true; await FileSystem.copyAsync({ from: old.fileUri, to: next.fileUri }); assertCurrent();
+      const info = await FileSystem.getInfoAsync(next.fileUri); assertCurrent();
+      if (!info.exists || info.isDirectory || info.size !== source.size) throw new Error('Could not keep the original audio.');
+      persistenceAttempted = true;
+      await AsyncStorage.setItem(key(old.ownerId, old.companyId), JSON.stringify(records.map(record => record === old ? next : record)));
+      assertCurrent();
+      // An uncertain index write above preserves both copies. Only acknowledged replacement can remove the old one.
+      await FileSystem.deleteAsync(old.fileUri, { idempotent: true }).catch(() => undefined);
+      assertCurrent();
+      return next;
+    } catch (error) {
+      if (copied && !persistenceAttempted) await FileSystem.deleteAsync(next.fileUri, { idempotent: true }).catch(() => undefined);
+      throw error;
+    }
+  });
+}
 export function markVoiceSubmitted(receipt: VoiceReceipt, assertCurrent: () => void) {
   const snapshot = JSON.parse(JSON.stringify(receipt));
   return exclusive(async () => {

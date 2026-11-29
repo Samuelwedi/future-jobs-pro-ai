@@ -16,7 +16,7 @@ import { MaterialIcons } from '@expo/vector-icons';
 import { useRoute, useNavigation } from '@react-navigation/native';
 import { useAuth } from '../context/AuthContext';
 import { api, type VoiceSession } from '../services/api';
-import { getPendingVoice, startVoiceUpload, saveVoiceDraft, recoverVoiceUpload, type VoiceReceipt, type VoiceOutcome } from '../services/voiceReceiptUpload';
+import { getPendingVoice, startVoiceUpload, saveVoiceDraft, recoverVoiceUpload, keepSavedVoiceAudioOnly, type VoiceReceipt, type VoiceOutcome } from '../services/voiceReceiptUpload';
 import * as Haptics from 'expo-haptics';
 
 interface VoiceNoteResponse {
@@ -327,6 +327,25 @@ function VoiceNoteContent() {
     } finally { busy.current = false; if (active()) setIsProcessing(false); }
   };
 
+  const keepRecordingAudioOnly = async () => {
+    const epoch = generation.current, receipt = savedReceipt;
+    if (!current(epoch) || busy.current || receiptLoading || receiptLoadError || receipt?.phase !== 'prepared' ||
+        receipt.mode !== 'audio-transcribed' || !user?.id || !user.companyId) return;
+    busy.current = true; setIsProcessing(true);
+    const active = () => current(epoch);
+    try {
+      const session = await api.captureVoiceSession(user.id, user.companyId);
+      if (!active()) return;
+      const updated = await keepSavedVoiceAudioOnly(session, receipt, active);
+      api.assertVoiceSession(session);
+      if (active()) showOutcome({ state: 'prepared', receipt: updated });
+    } catch (error: any) {
+      if (!active()) return;
+      await loadPending();
+      if (active()) Alert.alert(t('Recording needs attention'), error.message || t('Could not save recording.'));
+    } finally { busy.current = false; if (active()) setIsProcessing(false); }
+  };
+
   const formatDuration = (seconds: number) => {
     const mins = Math.floor(seconds / 60);
     const secs = seconds % 60;
@@ -363,6 +382,10 @@ function VoiceNoteContent() {
         onPress={receiptLoadError ? () => { void loadPending(); } : recoverRecording}>
         <Text style={styles.backButtonText}>{t(isProcessing ? 'Saving or checking recording...' : receiptLoadError ? 'Reload saved recordings' : savedReceipt?.phase === 'prepared' ? 'Send saved recording' : 'Check recording status')}</Text>
       </TouchableOpacity>}
+      {!receiptLoading && !receiptLoadError && savedReceipt?.phase === 'prepared' && savedReceipt.mode === 'audio-transcribed' &&
+        <TouchableOpacity accessibilityRole="button" disabled={isProcessing} style={styles.backButton} onPress={keepRecordingAudioOnly}>
+          <Text style={styles.backButtonText}>{t('Keep audio only')}</Text>
+        </TouchableOpacity>}
       <TouchableOpacity accessibilityRole="button" style={styles.backButton} onPress={goBack}><Text style={styles.backButtonText}>{t('Go Back')}</Text></TouchableOpacity>
     </View>;
   }

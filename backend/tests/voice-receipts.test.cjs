@@ -306,3 +306,34 @@ test('voice migration runner verifies additive receipts and rolls back failed ve
     await isolated.query('SELECT * FROM voice_processing_receipts');
   } finally { await isolated.close(); }
 });
+
+test('transcription rejects over 25 MB before providers for keyed and legacy requests, but still accepts the boundary and audio-only', async () => {
+  const bytes = Buffer.alloc(25_000_001);
+  for (const requestKey of [null, key]) {
+    const rejected = await audio({requestKey, bytes, fields:{transcribe:'true'}});
+    assert.equal(rejected.status, 413);
+    assert.equal(uploads, 0);
+    assert.equal(models, 0);
+    assert.equal(await count('voice_processing_receipts'), 0);
+    assert.equal(await count('voice_notes'), 0);
+  }
+  const edge = await audio({bytes:bytes.subarray(0,25_000_000), fields:{transcribe:'true'}});
+  assert.equal(edge.status, 200);
+  assert.equal(uploads, 1); assert.equal(models, 1);
+  const unchanged = await audio({requestKey:'voice-fixture-audio-only-002',bytes});
+  assert.equal(unchanged.status, 200);
+  assert.equal(unchanged.data.transcriptionStatus, 'skipped');
+  assert.equal(uploads, 2); assert.equal(models, 1);
+});
+
+test('completed legacy over-cap receipt still replays without providers', async () => {
+  const bytes = Buffer.alloc(25_000_001);
+  const first = await audio({fields:{transcribe:'true'}});
+  assert.equal(first.status, 200);
+  const {voiceFingerprint} = require('../src/services/voiceReceipts');
+  const target = {projectId:ids.project,timeEntryId:null,mode:'audio-transcribed'};
+  await db.query('UPDATE voice_processing_receipts SET fingerprint=$1', [voiceFingerprint(bytes,target,'voice.m4a','audio/mp4')]);
+  delete process.env.OPENAI_API_KEY;
+  assert.deepEqual(await audio({bytes,fields:{transcribe:'true'}}),first);
+  assert.equal(uploads,1); assert.equal(models,1);
+});

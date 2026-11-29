@@ -97,3 +97,42 @@ test('local draft refuses account changes and never sends a duplicate or a diffe
  assert.throws(()=>f.service.saveVoiceDraft(f.session,'other',null,'audio-only',f.source,()=>true),/Account changed/);
  assert.equal(f.count('post'),0);assert.equal(f.count('copy'),1);
 });
+
+test('transcription checks actual staged bytes before submit, then explicit audio-only rekeys locally and sends only on next tap',async()=>{
+ const edge=fixture();edge.files.set(edge.source,{size:25_000_000});
+ assert.equal((await edge.start('audio-transcribed')).state,'completed');assert.equal(edge.count('post'),1);
+ const f=fixture();f.files.set(f.source,{size:12});
+ f.hook=async name=>{if(name==='copy'){const copied=f.calls.find(c=>c[0]==='copy');f.files.set(copied[2],{size:25_000_001});}};
+ await assert.rejects(f.start('audio-transcribed'),/over 25 MB/);
+ f.hook=async()=>{};f.reload();
+ const original=await f.pending();assert.equal(original.phase,'prepared');
+ await assert.rejects(f.recover(),/over 25 MB/);
+ assert.equal(f.count('post'),0);assert.equal(f.count('status'),0);
+ const updated=await f.service.keepSavedVoiceAudioOnly(f.session,original,()=>true);
+ assert.equal(updated.phase,'prepared');assert.equal(updated.mode,'audio-only');assert.notEqual(updated.requestKey,original.requestKey);
+ assert.equal(f.files.get(updated.fileUri).size,25_000_001);
+ assert.equal(f.count('post'),0);assert.equal(f.count('status'),0);
+ f.reload();assert.equal((await f.recover()).state,'completed');
+ assert.equal(f.count('post'),1);assert.equal(f.calls.find(c=>c[0]==='post')[1],updated.requestKey);
+});
+
+test('mode conversion cannot operate on submitted receipts, including from a stale prepared screen',async()=>{
+ const f=fixture();f.online=false;
+ await f.start('audio-transcribed');
+ const stale=await f.pending();
+ f.online=true;f.request=async()=>{throw Error('ambiguous network');};
+ assert.equal((await f.recover()).state,'pending');
+ for(const receipt of [stale, await f.pending()]){
+  await assert.rejects(f.service.keepSavedVoiceAudioOnly(f.session,receipt,()=>true),/unsent/);
+ }
+ f.reload();assert.equal((await f.recover()).state,'pending');assert.equal(f.count('post'),1);assert.equal(f.count('status'),1);
+});
+
+test('lost local conversion acknowledgement preserves original and replacement without sending',async()=>{
+ const f=fixture();f.online=false;await f.start('audio-transcribed');
+ const original=await f.pending();
+ f.afterWriteHook=async()=>{throw Error('lost conversion ack');};
+ await assert.rejects(f.service.keepSavedVoiceAudioOnly(f.session,original,()=>true),/lost conversion ack/);
+ f.reload();const current=await f.pending();assert.equal(current.mode,'audio-only');
+ assert.ok(f.files.has(current.fileUri));assert.ok(f.files.has(original.fileUri));assert.equal(f.count('post'),0);
+});

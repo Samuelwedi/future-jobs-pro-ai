@@ -116,7 +116,12 @@ router.post('/process', upload.single('audio'), async (req: Request, res: Respon
       return res.status(400).json({ success: false, message: 'transcribe must be true or false' });
     }
     const transcribe = mode !== false && mode !== 'false';
-    const checkConfiguration = () => {
+    const audioBytes = req.file.buffer.byteLength;
+    const checkNewAudio = () => {
+      // File transcription accepts at most 25 MB (decimal). Audio-only keeps its existing limit.
+      if (transcribe && audioBytes > 25_000_000) {
+        throw new VoiceReceiptError(413, 'Transcription accepts recordings up to 25 MB. Keep this recording or choose audio only before submitting.');
+      }
       if ((transcribe && (!process.env.OPENAI_API_KEY || /^your[-_]/i.test(process.env.OPENAI_API_KEY))) ||
           !process.env.CLOUDINARY_CLOUD_NAME || !process.env.CLOUDINARY_API_KEY || !process.env.CLOUDINARY_API_SECRET) {
         throw new VoiceReceiptError(503, 'Voice processing is not configured on the server. Contact support; your recording can be retried.');
@@ -126,12 +131,11 @@ router.post('/process', upload.single('audio'), async (req: Request, res: Respon
       if (!validVoiceKey(req.body.requestKey)) return res.status(400).json({ success: false, retryAllowed: false, message: 'A valid stable voice request key is required' });
       const claim: VoiceReceiptClaim = { actor, requestKey: req.body.requestKey,
         target: { projectId, timeEntryId: timeEntryId || null, mode: transcribe ? 'audio-transcribed' : 'audio-only' } };
-      const previous = await beginVoiceReceipt(claim, voiceFingerprint(req.file.buffer, claim.target, req.file.originalname, req.file.mimetype), checkConfiguration);
+      const previous = await beginVoiceReceipt(claim, voiceFingerprint(req.file.buffer, claim.target, req.file.originalname, req.file.mimetype), checkNewAudio);
       if (previous) return res.status(previous.status).json(previous.body);
       receiptClaim = claim;
     } else {
-      try { checkConfiguration(); }
-      catch (error: any) { return res.status(503).json({ success: false, message: error.message }); }
+      checkNewAudio();
     }
 
     // Upload audio to Cloudinary
