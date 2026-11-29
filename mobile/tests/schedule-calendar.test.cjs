@@ -31,8 +31,8 @@ test('empty, invalid, out-of-range, missing, duplicate and zero-valued calendar 
  for(const rows of [[],[null],[shift({id:''})],[shift(),shift()],[shift({name:''})],[shift({date:'2026-02-30'})],[shift({date:'2026-11-00'})],[shift({date:'0000-11-09'})],[shift({date:'2026-11-09T00:00:00Z'})],[shift({date:'2026-12-01'})],[shift({start_time:'24:00'})],[shift({start_time:'09:60'})],[shift({start_time:'09:00:60'})],[shift({start_time:'09:00:00.001'})],[shift({end_time:0})],[shift({notes:{text:'not a string'}})]])assert.throws(()=>scheduleCalendar(rows,options()),{message:CALENDAR_INVALID});
  for(const change of [{companyId:''},{start:'2026-02-30'},{end:'2026-10-01'},{now:new Date('invalid')}])assert.throws(()=>scheduleCalendar([shift()],options(change)),{message:CALENDAR_INVALID});
 });
-test('one overnight/equal-time shift blocks the whole file; midnight starts remain valid',()=>{
- for(const times of [{start_time:'22:00',end_time:'06:00'},{start_time:'09:00',end_time:'09:00:00'},{start_time:'00:00',end_time:'00:00'}])assert.throws(()=>scheduleCalendar([shift(),shift({id:'night',...times})],options()),{message:CALENDAR_OVERNIGHT});
+test('one equal-time shift blocks the whole file; midnight starts remain valid',()=>{
+ for(const times of [{start_time:'09:00',end_time:'09:00:00'},{start_time:'00:00',end_time:'00:00'}])assert.throws(()=>scheduleCalendar([shift(),shift({id:'night',...times})],options()),{message:CALENDAR_OVERNIGHT});
  assert.ok(scheduleCalendar([shift({start_time:'00:00',end_time:'01:00'})],options()).includes('DTSTART:20261109T000000'));
 });
 test('DST dates and travel never trigger guessed UTC/company-timezone conversion',()=>{
@@ -78,7 +78,7 @@ test('confirmation is inert after auth/owner/company/role/employee/date/range/bl
  for(const change of ['auth','owner','company','role','employee','date','range','blur','unmount','new-load']){const c=screenFixture();handler('chooseCalendarExport',c)();const a=confirmation(c);if(change==='auth')c.authCurrent=false;else if(change==='blur')c.focusActive.current=false;else if(change==='unmount')c.mounted.current=false;else if(change==='new-load'){c.requestNumber.current++;c.loadedSchedule.current=null;}else c.currentScheduleScope.current=change;a[3][1].onPress();await tick();assert.equal(c.events.filter(e=>e[0]==='share').length,0,change);assert.equal(c.events.filter(e=>e[0]==='alert').length,1,change);}
 });
 test('ambiguous time blocks export before confirmation; late share errors stay silent after auth changes',async()=>{
- const c=screenFixture();c.loadedSchedule.current.shifts[0].end_time='08:00';handler('chooseCalendarExport',c)();assert.equal(confirmation(c),undefined);assert.equal(c.events[0][1],'Could not export calendar');assert.equal(c.exportLock.current,null);
+ const c=screenFixture();c.loadedSchedule.current.shifts[0].end_time=c.loadedSchedule.current.shifts[0].start_time;handler('chooseCalendarExport',c)();assert.equal(confirmation(c),undefined);assert.equal(c.events[0][1],'Could not export calendar');assert.equal(c.exportLock.current,null);
  const s=screenFixture();s.shareCalendarFile=async()=>{s.authCurrent=false;throw Error('late failure');};handler('chooseCalendarExport',s)();confirmation(s)[3][1].onPress();await tick();assert.equal(s.events.filter(e=>e[0]==='alert').length,1);assert.equal(s.exportLock.current,null);
 });
 test('new/failed refresh immediately invalidates old export, while successful retry restores it',async()=>{
@@ -93,4 +93,17 @@ test('month export records padding dates; button uses loaded data and disables d
 });
 test('dynamic export notice/labels/errors have Spanish and French translations',()=>{
  const {screenCopy}=load('services/screenTranslations.ts');for(const key of [CALENDAR_TIME_NOTICE,CALENDAR_INVALID,CALENDAR_OVERNIGHT,'Export loaded range (.ics)','Preparing calendar file...','Calendar file sharing is available in the iOS and Android apps.']){assert.equal(screenCopy[key].length,2);assert.ok(screenCopy[key].every(text=>text!==key&&text.length>0));}
+});
+
+test('overnight floating end date follows backend operations through month/year/leap/DST boundaries',()=>{
+ const old=process.env.TZ;
+ try {for(const zone of ['UTC','America/Edmonton','Asia/Kathmandu']){process.env.TZ=zone;
+ for(const [date,next] of [['2026-01-31','20260201'],['2026-12-31','20270101'],['2028-02-28','20280229'],['2028-02-29','20280301'],['2026-03-07','20260308'],['2026-10-31','20261101']]){
+ const output=scheduleCalendar([shift({date,start_time:'22:30:15',end_time:'06:00:05'})],options({start:date,end:date}));
+ assert.ok(props(output).includes(`DTEND:${next}T060005`));assert.ok(props(output).includes(`DTSTART:${date.replaceAll('-','')}T223015`));assert.doesNotMatch(output,/TZID|DTEND:.*Z/);
+ }}}finally{if(old===undefined)delete process.env.TZ;else process.env.TZ=old;}
+});
+
+test('overnight dates outside the four-digit calendar range never create an invalid file',()=>{
+ assert.throws(()=>scheduleCalendar([shift({date:'9999-12-31',start_time:'22:00',end_time:'06:00'})],options({start:'9999-12-31',end:'9999-12-31'})),{message:CALENDAR_INVALID});
 });

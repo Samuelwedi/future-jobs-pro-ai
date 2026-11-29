@@ -12,7 +12,7 @@ export interface CalendarShift {
 
 export const CALENDAR_TIME_NOTICE = 'Times have no timezone attached. Check the destination calendar timezone and imported times, especially around daylight saving changes.';
 export const CALENDAR_INVALID = 'Calendar export needs valid dates, times and unique shift IDs. Refresh the schedule and check the shifts.';
-export const CALENDAR_OVERNIGHT = 'Calendar export cannot determine an end date for overnight or equal-time shifts. No file was shared.';
+export const CALENDAR_OVERNIGHT = 'Calendar export cannot determine an end date for equal-time shifts. No file was shared.';
 
 function datePart(value: string): string {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith('0000')) throw new Error(CALENDAR_INVALID);
@@ -56,7 +56,7 @@ function textField(value: unknown, required = false): string {
   return value;
 }
 
-/** Export only the loaded range; no timezone, duration, recurrence or overnight policy is inferred. */
+/** Export only the loaded range; no timezone, duration or recurrence is inferred. Overnight dates follow operations scheduling. */
 export function scheduleCalendar(
   shifts: readonly CalendarShift[],
   options: { companyId: string; start: string; end: string; timeNotice: string; now?: Date },
@@ -79,7 +79,15 @@ export function scheduleCalendar(
     const date = datePart(shift.date);
     if (shift.date < options.start || shift.date > options.end) throw new Error(CALENDAR_INVALID);
     const start = timePart(shift.start_time), end = timePart(shift.end_time);
-    if (end <= start) throw new Error(CALENDAR_OVERNIGHT);
+    if (end === start) throw new Error(CALENDAR_OVERNIGHT);
+    // Match operationsRoutes candidates(): an earlier end belongs to the next
+    // calendar date. UTC arithmetic validates/advances the DATE only, not time.
+    let endDate = date;
+    if (end < start) {
+      const next = new Date(`${shift.date}T00:00:00Z`);
+      next.setUTCDate(next.getUTCDate() + 1);
+      endDate = datePart(next.toISOString().slice(0, 10));
+    }
     const name = textField(shift.name, true);
     const project = textField(shift.project_name);
     const address = textField(shift.project_address);
@@ -87,7 +95,7 @@ export function scheduleCalendar(
     // JSON tuple + percent encoding is stable, collision-free and contains no raw separators/newlines.
     const uid = encodeURIComponent(JSON.stringify([companyId, id]));
     lines.push('BEGIN:VEVENT', `UID:${uid}@futurejobsproai.com`, `DTSTAMP:${stamp}`,
-      `DTSTART:${date}T${start}`, `DTEND:${date}T${end}`,
+      `DTSTART:${date}T${start}`, `DTEND:${endDate}T${end}`,
       `SUMMARY:${escapeText(name)}`, `DESCRIPTION:${escapeText([project, notes, timeNotice].filter(Boolean).join('\n\n'))}`);
     if (address) lines.push(`LOCATION:${escapeText(address)}`);
     lines.push('END:VEVENT');
