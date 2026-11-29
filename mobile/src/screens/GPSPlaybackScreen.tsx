@@ -1,17 +1,16 @@
 import { useLang } from '../context/LanguageContext';
 import {nativeMapsAvailable} from '../utils/nativeMaps';
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useMemo, useRef, useCallback } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   TouchableOpacity,
   ActivityIndicator,
-  Alert,
   Animated,
   ScrollView,
 } from 'react-native';
-import { useNavigation, useRoute } from '@react-navigation/native';
+import { useFocusEffect, useIsFocused, useNavigation, useRoute } from '@react-navigation/native';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../services/api';
 import MapView, { Marker, Polyline, Circle } from 'react-native-maps';
@@ -50,84 +49,113 @@ interface GPSHistoryItem {
   point_count: number;
 }
 
+const EMPTY_POINTS: GPSPoint[] = [];
+
 export default function GPSPlaybackScreen() {
-  const { t } = useLang();
-  const navigation = useNavigation<any>();
   const route = useRoute<any>();
   const { user } = useAuth();
   const initialTimeEntryId = (route.params as RouteParams | undefined)?.timeEntryId;
+  if (!user?.id || !user.companyId) return null;
+  return <GPSPlaybackSession key={JSON.stringify([user.id, user.companyId, user.role, route.key, initialTimeEntryId])}
+    initialTimeEntryId={initialTimeEntryId} />;
+}
 
-  const [points, setPoints] = useState<GPSPoint[]>([]);
-  const [loading, setLoading] = useState(true);
+function GPSPlaybackSession({ initialTimeEntryId }: { initialTimeEntryId?: string }) {
+  const { t } = useLang();
+  const navigation = useNavigation<any>();
+  const focused = useIsFocused();
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
   const [mapRegion, setMapRegion] = useState<any>(null);
   const [showDetails, setShowDetails] = useState(false);
-  const [selectedTimeEntryId, setSelectedTimeEntryId] = useState<string | undefined>(initialTimeEntryId);
-  const [history, setHistory] = useState<GPSHistoryItem[]>([]);
-  const [historyLoading, setHistoryLoading] = useState(!initialTimeEntryId);
-  const [employees,setEmployees]=useState<any[]>([]);
-  const [selectedUserId,setSelectedUserId]=useState('');
+  const [selectedTimeEntryId, setSelectedTimeEntryId] = useState(initialTimeEntryId);
+  const [selectedUserId, setSelectedUserId] = useState('');
+  const [revision, setRevision] = useState(0);
+  const scope = useMemo(() => ({ selectedTimeEntryId, selectedUserId, revision }), [selectedTimeEntryId, selectedUserId, revision]);
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
+  type Active = { scope: typeof scope; current: () => boolean };
+  type Result =
+    | (Active & { kind: 'error' })
+    | (Active & { kind: 'trail'; points: GPSPoint[] })
+    | (Active & { kind: 'history'; history: GPSHistoryItem[] });
+  const [result, setResult] = useState<Result | null>(null);
+  const [roster, setRoster] = useState<{ employees: any[]; current: () => boolean } | null>(null);
+  const view = focused && result?.scope === scope && result.current() ? result : null;
+  const points = view?.kind === 'trail' ? view.points : EMPTY_POINTS;
+  const history = view?.kind === 'history' ? view.history : [];
+  const employees = focused && roster?.current() ? roster.employees : [];
 
+  const request = useRef(0);
   const playbackInterval = useRef<ReturnType<typeof setInterval> | null>(null);
   const mapRef = useRef<MapView>(null);
   const slideAnim = useRef(new Animated.Value(0)).current;
-
   const speedOptions = [0.5, 1, 2, 4];
 
-  useEffect(() => {
-    if (selectedTimeEntryId) fetchGPSTrail(selectedTimeEntryId);
-    else fetchHistory();
-    return () => {
-      if (playbackInterval.current) clearInterval(playbackInterval.current);
-    };
-  }, [selectedTimeEntryId]);
-
-  const fetchHistory = async (userId=selectedUserId) => {
-    setHistoryLoading(true);
-    try {
-      const end = new Date();
-      const start = new Date(end.getTime() - 30 * 86400000);
-      const [response,people]=await Promise.all([api.get<{ history: GPSHistoryItem[] }>(
-        `/gps/history?start=${encodeURIComponent(start.toISOString())}&end=${encodeURIComponent(end.toISOString())}${userId?`&userId=${encodeURIComponent(userId)}`:''}`
-      ),api.get<{employees:any[]}>('/gps/employees')]);
-      setHistory(response.history || []);
-      setEmployees(people.employees||[]);
-    } catch (cause: any) {
-      Alert.alert(t('GPS history unavailable'), cause?.response?.data?.message || cause?.message || t("Could not load GPS history."));
-    } finally {
-      setHistoryLoading(false);
-      setLoading(false);
+  const clearPlaybackTimer = useCallback(() => {
+    if (playbackInterval.current !== null) {
+      clearInterval(playbackInterval.current);
+      playbackInterval.current = null;
     }
+  }, []);
+
+  const resetSelection = () => {
+    request.current++;
+    clearPlaybackTimer();
+    setIsPlaying(false);
+    setCurrentIndex(0);
+    setResult(null);
+    setRevision(previous => previous + 1);
   };
 
-  const fetchGPSTrail = async (timeEntryId: string) => {
-    setLoading(true);
-    try {
-      const res = await api.get<{ trail?: { points: GPSPoint[] } }>(`/gps/trail/${timeEntryId}`);
-      const trailPoints = res?.trail?.points || [];
-      if (trailPoints.length === 0) {
-        Alert.alert(t('No Data'), t('No GPS points found for this shift.'));
-        setPoints([]);
-        setLoading(false);
-        return;
+  useFocusEffect(useCallback(() => {
+    const id = ++request.current;
+    const sessionCurrent = api.captureSessionGuard();
+    const eligible = () => id === request.current && scopeRef.current === scope && sessionCurrent();
+    const current = eligible;
+    clearPlaybackTimer();
+    setIsPlaying(false);
+    setCurrentIndex(0);
+    setMapRegion(null);
+    setResult(null);
+    async function loadSelection() {
+      try {
+        if (scope.selectedTimeEntryId) {
+          const res = await api.get<{ trail?: { points: GPSPoint[] } }>(`/gps/trail/${encodeURIComponent(scope.selectedTimeEntryId)}`);
+          if (!eligible()) return;
+          const trail = res?.trail?.points;
+          if (!Array.isArray(trail)) throw new Error('Invalid trail response');
+          const first = trail[0];
+          if (first) setMapRegion({
+            latitude: first.latitude, longitude: first.longitude, latitudeDelta: 0.01, longitudeDelta: 0.01,
+          });
+          setResult({ scope, current, kind: 'trail', points: trail });
+          return;
+        }
+        const end = new Date();
+        const start = new Date(end.getTime() - 30 * 86400000);
+        const employee = scope.selectedUserId ? `&userId=${encodeURIComponent(scope.selectedUserId)}` : '';
+        const [response, people] = await Promise.all([
+          api.get<{ history: GPSHistoryItem[] }>(`/gps/history?start=${encodeURIComponent(start.toISOString())}&end=${encodeURIComponent(end.toISOString())}${employee}`),
+          api.get<{ employees: any[] }>('/gps/employees'),
+        ]);
+        if (!eligible()) return;
+        if (!Array.isArray(response?.history) || !Array.isArray(people?.employees)) throw new Error('Invalid history response');
+        setRoster({ employees: people.employees, current: sessionCurrent });
+        setResult({ scope, current, kind: 'history', history: response.history });
+      } catch {
+        if (eligible()) setResult({ scope, current, kind: 'error' });
       }
-      setPoints(trailPoints);
-      setCurrentIndex(0);
-      const first = trailPoints[0];
-      setMapRegion({
-        latitude: first.latitude,
-        longitude: first.longitude,
-        latitudeDelta: 0.01,
-        longitudeDelta: 0.01,
-      });
-    } catch (e) {
-      console.error('Error fetching GPS trail:', e);
-      Alert.alert(t('Error'), t('Could not load GPS data'));
-    } finally {
-      setLoading(false);
     }
+    void loadSelection();
+    return () => { request.current++; clearPlaybackTimer(); };
+  }, [scope, clearPlaybackTimer]));
+
+  const leaveTrail = () => {
+    resetSelection();
+    if (initialTimeEntryId) navigation.goBack();
+    else setSelectedTimeEntryId(undefined);
   };
 
   const animateToPoint = (index: number) => {
@@ -147,11 +175,15 @@ export default function GPSPlaybackScreen() {
     else startPlayback();
   };
 
-  const startPlayback = () => {
-    if (currentIndex >= points.length - 1) setCurrentIndex(0);
+  const startPlayback = (speed = playbackSpeed, restartAtEnd = true) => {
+    if (!view?.current() || !points.length) return;
+    clearPlaybackTimer();
+    if (restartAtEnd && currentIndex >= points.length - 1) setCurrentIndex(0);
     setIsPlaying(true);
-    playbackInterval.current = setInterval(() => {
+    const timer = setInterval(() => {
+      if (playbackInterval.current !== timer || !view.current()) return;
       setCurrentIndex((prev) => {
+        if (playbackInterval.current !== timer || !view.current()) return prev;
         const next = prev + 1;
         if (next >= points.length) {
           pausePlayback();
@@ -160,15 +192,13 @@ export default function GPSPlaybackScreen() {
         animateToPoint(next);
         return next;
       });
-    }, 1000 / playbackSpeed);
+    }, 1000 / speed);
+    playbackInterval.current = timer;
   };
 
   const pausePlayback = () => {
     setIsPlaying(false);
-    if (playbackInterval.current) {
-      clearInterval(playbackInterval.current);
-      playbackInterval.current = null;
-    }
+    clearPlaybackTimer();
   };
 
   const stepForward = () => {
@@ -192,11 +222,9 @@ export default function GPSPlaybackScreen() {
   const changeSpeed = () => {
     const currentIdx = speedOptions.indexOf(playbackSpeed);
     const nextIdx = (currentIdx + 1) % speedOptions.length;
-    setPlaybackSpeed(speedOptions[nextIdx]);
-    if (isPlaying) {
-      pausePlayback();
-      startPlayback();
-    }
+    const nextSpeed = speedOptions[nextIdx];
+    setPlaybackSpeed(nextSpeed);
+    if (isPlaying) startPlayback(nextSpeed, false);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
   };
 
@@ -262,13 +290,16 @@ export default function GPSPlaybackScreen() {
         <View style={styles.header}>
           <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backBtn}><MaterialIcons name="arrow-back" size={24} color="#FFF" /></TouchableOpacity>
           <View style={{ flex: 1, marginLeft: 12 }}><Text style={styles.headerTitle}>{t("GPS Trail History")}</Text><Text style={styles.historySubtitle}>{t("Verified routes from the last 30 days")}</Text></View>
-          {historyLoading ? <ActivityIndicator color="#00D4FF" /> : <TouchableOpacity onPress={()=>void fetchHistory()}><MaterialIcons name="refresh" size={23} color="#67E8F9" /></TouchableOpacity>}
+          {!view ? <ActivityIndicator color="#00D4FF" /> : <TouchableOpacity accessibilityLabel={t("Retry")} onPress={resetSelection}><MaterialIcons name="refresh" size={23} color="#67E8F9" /></TouchableOpacity>}
         </View>
         <ScrollView contentContainerStyle={styles.historyList}>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{marginBottom:12}}>{[{id:'',first_name:'All',last_name:'employees'},...employees].map(employee=><TouchableOpacity key={employee.id||'all'} onPress={()=>{setSelectedUserId(employee.id);void fetchHistory(employee.id);}} style={{paddingHorizontal:14,paddingVertical:9,borderRadius:18,marginRight:8,backgroundColor:selectedUserId===employee.id?'#00D4FF':'#172C3E'}}><Text style={{color:selectedUserId===employee.id?'#071018':'#C8D4E2',fontWeight:'800'}}>{employee.first_name} {employee.last_name}</Text></TouchableOpacity>)}</ScrollView>
-          {history.length === 0 && !historyLoading ? <View style={styles.historyEmpty}><MaterialIcons name="route" size={52} color="#476079" /><Text style={styles.emptyText}>{t("No recorded GPS trails in the last 30 days.")}</Text><Text style={styles.historyHint}>{t("Trails appear after an employee clocks in and location points are recorded.")}</Text></View> : null}
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{marginBottom:12}}>{[{id:'',first_name:'All',last_name:'employees'},...employees].map(employee=><TouchableOpacity key={employee.id||'all'} onPress={()=>{resetSelection();setSelectedUserId(employee.id);}} style={{paddingHorizontal:14,paddingVertical:9,borderRadius:18,marginRight:8,backgroundColor:selectedUserId===employee.id?'#00D4FF':'#172C3E'}}><Text style={{color:selectedUserId===employee.id?'#071018':'#C8D4E2',fontWeight:'800'}}>{employee.first_name} {employee.last_name}</Text></TouchableOpacity>)}</ScrollView>
+          {view?.kind === 'error' && <TouchableOpacity onPress={resetSelection}>
+            <Text style={styles.emptyText}>{t("Could not load GPS history.")} {t("Retry")}</Text>
+          </TouchableOpacity>}
+          {history.length === 0 && view?.kind === 'history' ? <View style={styles.historyEmpty}><MaterialIcons name="route" size={52} color="#476079" /><Text style={styles.emptyText}>{t("No recorded GPS trails in the last 30 days.")}</Text><Text style={styles.historyHint}>{t("Trails appear after an employee clocks in and location points are recorded.")}</Text></View> : null}
           {history.map(item => (
-            <TouchableOpacity key={item.time_entry_id} style={styles.historyCard} onPress={() => { setPoints([]); setCurrentIndex(0); setSelectedTimeEntryId(item.time_entry_id); }}>
+            <TouchableOpacity key={item.time_entry_id} style={styles.historyCard} onPress={() => { if (view?.current()) { resetSelection(); setSelectedTimeEntryId(item.time_entry_id); } }}>
               <View style={styles.historyIcon}><MaterialIcons name="route" size={24} color="#67E8F9" /></View>
               <View style={{ flex: 1 }}>
                 <Text style={styles.historyName}>{item.first_name} {item.last_name}</Text>
@@ -284,13 +315,22 @@ export default function GPSPlaybackScreen() {
     );
   }
 
-  if (loading) {
+  if (!view) {
     return (
       <View style={styles.centered}>
         <ActivityIndicator size="large" color="#00D4FF" />
         <Text style={styles.loadingText}>{t("Loading GPS trail...")}</Text>
+        <TouchableOpacity onPress={leaveTrail} style={styles.backButton}><Text style={styles.backButtonText}>{t("Go Back")}</Text></TouchableOpacity>
       </View>
     );
+  }
+
+  if (view.kind === 'error') {
+    return <View style={styles.centered}>
+      <Text style={styles.emptyText}>{t('Could not load GPS data')}</Text>
+      <TouchableOpacity onPress={resetSelection} style={styles.backButton}><Text style={styles.backButtonText}>{t('Retry')}</Text></TouchableOpacity>
+      <TouchableOpacity onPress={leaveTrail} style={styles.backButton}><Text style={styles.backButtonText}>{t('Go Back')}</Text></TouchableOpacity>
+    </View>;
   }
 
   if (points.length === 0) {
@@ -298,7 +338,7 @@ export default function GPSPlaybackScreen() {
       <View style={styles.centered}>
         <MaterialIcons name="gps-off" size={48} color="#666" />
         <Text style={styles.emptyText}>{t("No GPS data available for this shift")}</Text>
-        <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backButton}>
+        <TouchableOpacity onPress={leaveTrail} style={styles.backButton}>
           <Text style={styles.backButtonText}>{t("Go Back")}</Text>
         </TouchableOpacity>
       </View>
@@ -310,7 +350,7 @@ export default function GPSPlaybackScreen() {
   return (
     <View style={styles.container}>
       <View style={styles.header}>
-        <TouchableOpacity onPress={() => initialTimeEntryId ? navigation.goBack() : setSelectedTimeEntryId(undefined)} style={styles.backBtn}>
+        <TouchableOpacity onPress={leaveTrail} style={styles.backBtn}>
           <MaterialIcons name="arrow-back" size={24} color="#FFF" />
         </TouchableOpacity>
         <Text style={styles.headerTitle}>{t("GPS Playback")}</Text>
