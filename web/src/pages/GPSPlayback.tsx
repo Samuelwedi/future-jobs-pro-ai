@@ -61,9 +61,7 @@ export default function GPSPlayback() {
 
   useEffect(() => {
     if (selectedTimeEntryId) fetchGPSTrail(); else void loadHistory();
-    return () => {
-      if (playbackInterval.current) clearInterval(playbackInterval.current);
-    };
+    return clearPlaybackTimer;
   }, [selectedTimeEntryId]);
 
   const loadHistory=async(userId=selectedUserId)=>{
@@ -111,11 +109,21 @@ export default function GPSPlayback() {
     else startPlayback();
   };
 
-  const startPlayback = () => {
-    if (currentIndex >= points.length - 1) setCurrentIndex(0);
+  const clearPlaybackTimer = () => {
+    if (playbackInterval.current !== null) {
+      clearInterval(playbackInterval.current);
+      playbackInterval.current = null;
+    }
+  };
+
+  const startPlayback = (speed = playbackSpeed, restartAtEnd = true) => {
+    clearPlaybackTimer();
+    if (restartAtEnd && currentIndex >= points.length - 1) setCurrentIndex(0);
     setIsPlaying(true);
-    playbackInterval.current = setInterval(() => {
+    const timer = setInterval(() => {
+      if (playbackInterval.current !== timer) return;
       setCurrentIndex((prev) => {
+        if (playbackInterval.current !== timer) return prev;
         const next = prev + 1;
         if (next >= points.length) {
           pausePlayback();
@@ -124,15 +132,13 @@ export default function GPSPlayback() {
         animateToPoint(next);
         return next;
       });
-    }, 1000 / playbackSpeed);
+    }, 1000 / speed);
+    playbackInterval.current = timer;
   };
 
   const pausePlayback = () => {
     setIsPlaying(false);
-    if (playbackInterval.current) {
-      clearInterval(playbackInterval.current);
-      playbackInterval.current = null;
-    }
+    clearPlaybackTimer();
   };
 
   const stepForward = () => {
@@ -154,11 +160,9 @@ export default function GPSPlayback() {
   const changeSpeed = () => {
     const currentIdx = speedOptions.indexOf(playbackSpeed);
     const nextIdx = (currentIdx + 1) % speedOptions.length;
-    setPlaybackSpeed(speedOptions[nextIdx]);
-    if (isPlaying) {
-      pausePlayback();
-      startPlayback();
-    }
+    const nextSpeed = speedOptions[nextIdx];
+    setPlaybackSpeed(nextSpeed);
+    if (isPlaying) startPlayback(nextSpeed, false);
   };
 
   const handleSliderChange = (_: any, value: number | number[]) => {
