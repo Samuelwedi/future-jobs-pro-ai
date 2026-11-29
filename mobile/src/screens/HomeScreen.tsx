@@ -578,7 +578,10 @@ function HomeWorkspace() {
           <Text style={investorStyles.lucyBrief}>{aiSuggestions[0]?.description || (primaryShift ? t('You have {count} scheduled shifts today. I can brief you on priorities and conflicts.', { count: String(schedules.length) }) : t("I can summarize active work, find exceptions, and prepare your next actions for approval."))}</Text>
           <View style={investorStyles.lucyActions}>
             <TouchableOpacity style={investorStyles.lucyPrimary} onPress={() => navigation.navigate('AIAssistant')}><MaterialIcons name="auto-awesome" size={17} color="#181027" /><Text style={investorStyles.lucyPrimaryText}>{t("Brief my day")}</Text></TouchableOpacity>
-            <TouchableOpacity style={investorStyles.lucyVoice} onPress={() => navigation.navigate('AIAssistant', { autoRecord: true })}><MaterialIcons name="mic" size={20} color="#DDD6FE" /></TouchableOpacity>
+            <TouchableOpacity accessibilityRole="button" accessibilityLabel={t("Talk to Lucy")} style={investorStyles.lucyVoice} onPress={() => navigation.navigate('AIAssistant', { autoRecord: true })}>
+              <MaterialIcons name="mic" size={20} color="#DDD6FE" />
+              <Text style={investorStyles.lucyVoiceText}>{t("Talk to Lucy")}</Text>
+            </TouchableOpacity>
           </View>
         </LinearGradient>
 
@@ -705,10 +708,11 @@ const investorStyles = StyleSheet.create({
   memoryDot: { width: 5, height: 5, borderRadius: 3, backgroundColor: '#A78BFA' },
   memoryText: { color: '#C4B5FD', fontSize: 7, fontWeight: '900' },
   lucyBrief: { color: '#D7D1E5', fontSize: 12, lineHeight: 19, marginTop: 14 },
-  lucyActions: { flexDirection: 'row', gap: 9, marginTop: 15 },
+  lucyActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 9, marginTop: 15 },
   lucyPrimary: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, backgroundColor: '#C4B5FD', borderRadius: 13, paddingVertical: 12 },
   lucyPrimaryText: { color: '#181027', fontSize: 11, fontWeight: '900' },
-  lucyVoice: { width: 45, height: 42, borderRadius: 13, alignItems: 'center', justifyContent: 'center', backgroundColor: '#2A2243', borderWidth: 1, borderColor: '#514371' },
+  lucyVoiceText: { color: '#DDD6FE', flexShrink: 1, fontWeight: '600' },
+  lucyVoice: { maxWidth: '100%', flexShrink: 1, minHeight: 48, paddingHorizontal: 10, paddingVertical: 8, flexDirection: 'row', gap: 6, borderRadius: 13, alignItems: 'center', justifyContent: 'center', backgroundColor: '#2A2243', borderWidth: 1, borderColor: '#514371' },
   captureGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 9 },
   captureCard: { backgroundColor: '#09131D', borderRadius: 19, padding: 15, borderWidth: 1, borderColor: '#172A3C' },
   captureIcon: { width: 42, height: 42, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },

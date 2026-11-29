@@ -253,6 +253,8 @@ export const screenCopy: Record<string, [string, string]> = {
   "Start a new request…": ["Iniciar una nueva solicitud…", "Commencer une nouvelle demande…"],
   "Check previous request": ["Consultar la solicitud anterior", "Vérifier la demande précédente"],
   "Stop recording": ["Detener la grabación", "Arrêter l’enregistrement"],
+  "Record note": ["Grabar nota", "Enregistrer une note"],
+  "Stop note recording": ["Detener la grabación de la nota", "Arrêter l’enregistrement de la note"],
   "Talk to Lucy": ["Hablar con Lucy", "Parler à Lucy"],
   "Waiting for Lucy’s request receipt…": ["Esperando el comprobante de la solicitud de Lucy…", "En attente du reçu de la demande de Lucy…"],
   "Lucy is still processing the previous request. Check its receipt before sending another request.": ["Lucy sigue procesando la solicitud anterior. Consulta su comprobante antes de enviar otra solicitud.", "Lucy traite encore la demande précédente. Vérifiez son reçu avant d’envoyer une autre demande."],

@@ -509,12 +509,12 @@ function VoiceNoteContent() {
           <MaterialIcons name={isPaused ? 'play-arrow' : 'pause'} size={24} color="#00D4FF" />
           <Text style={styles.secondaryButtonText}>{t(isPaused ? "Resume recording" : "Pause recording")}</Text>
         </TouchableOpacity>}
-        <TouchableOpacity accessibilityRole="button" accessibilityLabel={t(isRecording ? "Stop recording" : "Tap to Record")} disabled={!isRecording && (!!retryUri || !!savedReceipt || receiptLoading || !!receiptLoadError)} onPress={isRecording ? stopRecording : startRecording}>
+        <TouchableOpacity accessibilityRole="button" accessibilityLabel={t(isRecording ? "Stop note recording" : "Record note")} disabled={!isRecording && (!!retryUri || !!savedReceipt || receiptLoading || !!receiptLoadError)} onPress={isRecording ? stopRecording : startRecording}>
           <View style={[styles.recordButton, { backgroundColor: isRecording ? '#F44336' : '#00D4FF' }]}>
             <MaterialIcons name={isRecording ? 'stop' : 'mic'} size={40} color="#FFF" />
           </View>
         </TouchableOpacity>
-        <Text style={styles.recordHint}>{isRecording ? t("Tap to Stop") : t("Tap to Record")}</Text>
+        <Text style={styles.recordHint}>{isRecording ? t("Stop note recording") : t("Record note")}</Text>
       </View>
     </View>
   );
