@@ -50,6 +50,26 @@ interface GPSHistoryItem {
 }
 
 const EMPTY_POINTS: GPSPoint[] = [];
+const TRAIL_DASH_PATTERN = [5, 3];
+
+const calculateTotalDistance = (pts: GPSPoint[]) => {
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const R = 6371;
+    const lat1 = pts[i-1].latitude, lon1 = pts[i-1].longitude;
+    const lat2 = pts[i].latitude, lon2 = pts[i].longitude;
+    const dLat = (lat2 - lat1) * Math.PI / 180;
+    const dLon = (lon2 - lon1) * Math.PI / 180;
+    const a =
+      Math.sin(dLat/2) * Math.sin(dLat/2) +
+      Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+      Math.sin(dLon/2) * Math.sin(dLon/2);
+    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+    total += R * c;
+  }
+  return total;
+};
+
 
 export default function GPSPlaybackScreen() {
   const route = useRoute<any>();
@@ -264,25 +284,17 @@ function GPSPlaybackSession({ initialTimeEntryId }: { initialTimeEntryId?: strin
     return '❌ Low (>81m)';
   };
 
-  const calculateTotalDistance = (pts: GPSPoint[]) => {
-    let total = 0;
-    for (let i = 1; i < pts.length; i++) {
-      const R = 6371;
-      const lat1 = pts[i-1].latitude, lon1 = pts[i-1].longitude;
-      const lat2 = pts[i].latitude, lon2 = pts[i].longitude;
-      const dLat = (lat2 - lat1) * Math.PI / 180;
-      const dLon = (lon2 - lon1) * Math.PI / 180;
-      const a =
-        Math.sin(dLat/2) * Math.sin(dLat/2) +
-        Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
-        Math.sin(dLon/2) * Math.sin(dLon/2);
-      const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
-      total += R * c;
-    }
-    return total;
-  };
-
-  const totalDistance = points.length > 0 ? calculateTotalDistance(points) : 0;
+  // Only an accepted replacement trail should rebuild whole-route geometry.
+  const { coordinates, totalDistance, totalDuration } = useMemo(() => ({
+    coordinates: nativeMapsAvailable ? points.map(({ latitude, longitude }) => ({ latitude, longitude })) : [],
+    totalDistance: calculateTotalDistance(points),
+    totalDuration: points.length > 1
+      ? formatDuration(intervalToDuration({
+          start: new Date(points[0].timestamp),
+          end: new Date(points[points.length - 1].timestamp),
+        }), { format: ['hours', 'minutes'] }) || '< 1m'
+      : '0m',
+  }), [points]);
 
   if (!selectedTimeEntryId) {
     return (
@@ -370,12 +382,7 @@ function GPSPlaybackSession({ initialTimeEntryId }: { initialTimeEntryId?: strin
         <View style={styles.statDivider} />
         <View style={styles.statItem}>
           <Text style={styles.statValue}>
-            {points.length > 1
-              ? formatDuration(intervalToDuration({
-                  start: new Date(points[0].timestamp),
-                  end: new Date(points[points.length-1].timestamp),
-                }), { format: ['hours', 'minutes'] }) || '< 1m'
-              : '0m'}
+            {totalDuration}
           </Text>
           <Text style={styles.statLabel}>{t("Duration")}</Text>
         </View>
@@ -392,13 +399,10 @@ function GPSPlaybackSession({ initialTimeEntryId }: { initialTimeEntryId?: strin
         >
           {points.length > 1 && (
             <Polyline
-              coordinates={points.map(p => ({
-                latitude: p.latitude,
-                longitude: p.longitude,
-              }))}
+              coordinates={coordinates}
               strokeColor="#00D4FF"
               strokeWidth={3}
-              lineDashPattern={[5, 3]}
+              lineDashPattern={TRAIL_DASH_PATTERN}
             />
           )}
           {points.map((point, index) => {
@@ -407,14 +411,14 @@ function GPSPlaybackSession({ initialTimeEntryId }: { initialTimeEntryId?: strin
             return (
               <React.Fragment key={point.id || index}>
                 <Marker
-                  coordinate={{ latitude: point.latitude, longitude: point.longitude }}
+                  coordinate={coordinates[index]}
                   title={`Point ${index + 1}`}
                   description={formatTimestamp(point.timestamp)}
                   pinColor={isCurrent ? '#00D4FF' : '#4A4A4A'}
                 />
                 {point.accuracy && isCurrent && (
                   <Circle
-                    center={{ latitude: point.latitude, longitude: point.longitude }}
+                    center={coordinates[index]}
                     radius={point.accuracy}
                     strokeColor={`${accuracyColor}80`}
                     fillColor={`${accuracyColor}20`}
