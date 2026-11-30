@@ -71,9 +71,14 @@ test('a pending native-link failure is suppressed if the loaded authentication s
  c.Linking.openURL=async()=>{c.authCurrent=false;throw Error('late failure');};await handler('openFile',c)(file);
  assert.equal(c.events.filter(e=>e[0]==='alert').length,0);assert.equal(c.events.filter(e=>e[0]==='opening'&&e[1]===false).length,0);
 });
-test('navigation keeps Photos entry, adds read-only Files for all existing roles, and registers the screen',()=>{
+test('Photos opens through the hub, and the direct read-only Files option remains available to existing roles',()=>{
  const projects=fs.readFileSync(path.join(__dirname,'../src/screens/ProjectsScreen.tsx'),'utf8'),app=fs.readFileSync(path.join(__dirname,'../App.tsx'),'utf8');
- assert.match(projects,/navigate\('ProjectAlbum'/);assert.match(projects,/navigate\('ProjectFiles', \{ projectId: project.id, projectName: project.name, ownerId: user.id, companyId: user.companyId \}\)/);
+ const hub=fs.readFileSync(path.join(__dirname,'../src/screens/ProjectHubScreen.tsx'),'utf8');
+ assert.match(projects,/navigate\('ProjectHub', \{ projectId: item.id, ownerId:user.id, companyId:user.companyId \}\)/);
+ assert.match(hub,/visible\.section==='media'[\s\S]*button\('Photo album',\(\)=>navigate\('ProjectAlbum'\)\)/);
+ assert.match(hub,/navigation\.navigate\(destination, \{projectId,projectName:snapshot!\.project\.name,ownerId:user!\.id,companyId:user!\.companyId\}\)/);
+ assert.match(app,/name="ProjectHub" component=\{ProjectHubScreen\}/);
+ assert.match(app,/name="ProjectAlbum" component=\{ProjectAlbumScreen\}/);assert.match(projects,/navigate\('ProjectFiles', \{ projectId: project.id, projectName: project.name, ownerId: user.id, companyId: user.companyId \}\)/);
  assert.match(projects,/onPress=\{\(\) => openProjectFiles\(item\)\}/);
  assert.match(app,/name="ProjectFiles" component=\{ProjectFilesScreen\}/);
  assert.match(source,/params\?\.ownerId === user.id && params\?\.companyId === user.companyId/);assert.match(source,/state\?\.scope === scope && state.request === sequence.current/);

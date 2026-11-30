@@ -6,7 +6,7 @@ test('home and profile copy changes fully for the strings visible in tester scre
  assert.equal(deviceLanguage('es-MX'),'es');assert.equal(deviceLanguage('fr-CA'),'fr');assert.equal(deviceLanguage('de-DE'),'en');
 });
 test('support, timesheet and scheduling static copy has both translations and safe interpolation',()=>{
- const screens=['Support','Timesheet','Schedule','CreateShift','Login','Register','ForgotPassword','ChangeTemporaryPassword','ChatList','Chat','NewChat','SelectEmployees','Tasks','Projects','ProjectFiles','Contact','Folders','History','ProjectAlbum','ProjectMedia','MonthMedia','MonthMediaType','GPSPlayback','CrewTracking','PTO','Team','Kiosk','CompanySettings','CrewClock','VoiceNote','Subscription','CameraView','AIAssistant','About','PayrollRules','WorldwidePayrollRules','Terms','Privacy','Security','Demo','WorkerTools','WebView'];
+ const screens=['Support','Timesheet','Schedule','CreateShift','Login','Register','ForgotPassword','ChangeTemporaryPassword','ChatList','Chat','NewChat','SelectEmployees','Tasks','Projects','ProjectHub','ProjectFiles','Contact','Folders','History','ProjectAlbum','ProjectMedia','MonthMedia','MonthMediaType','GPSPlayback','CrewTracking','PTO','Team','Kiosk','CompanySettings','CrewClock','VoiceNote','Subscription','CameraView','AIAssistant','About','PayrollRules','WorldwidePayrollRules','Terms','Privacy','Security','Demo','WorkerTools','WebView'];
  for(const screen of screens){
   const source=fs.readFileSync(path.join(__dirname,`../src/screens/${['CameraView','WorldwidePayrollRules'].includes(screen)?screen:screen+'Screen'}.tsx`),'utf8');
   const ast=ts.createSourceFile(screen+'.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
@@ -34,7 +34,7 @@ test('legal, security and demo static data use translated display values',()=>{
  }
 });
 test('shared media viewer and timezone picker copy exists in both languages',()=>{
- for(const file of ['MediaAttachment','TimezonePicker','OfflineSyncPanel']){
+ for(const file of ['MediaAttachment','TimezonePicker','OfflineSyncPanel','ShiftAttachmentPanel']){
   const source=fs.readFileSync(path.join(__dirname,`../src/components/${file}.tsx`),'utf8'),ast=ts.createSourceFile(file,source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
   function visit(node){if(ts.isCallExpression(node)&&node.expression.getText(ast)==='t'&&node.arguments[0]&&ts.isStringLiteral(node.arguments[0]))assert.ok(copy.screenCopy[node.arguments[0].text],file+': '+node.arguments[0].text);ts.forEachChild(node,visit);}visit(ast);
  }
@@ -47,4 +47,26 @@ test('screen text and accessibility labels contain no unreviewed English JSX lit
    if(text&&/[a-zA-Z]{2}/.test(text))assert.ok(allowed.has(text),filename+': '+text);ts.forEachChild(node,visit);
   }visit(ast);
  }
+});
+
+test('project hub button, tab, failure and report labels are translated, including dynamic lookups',()=>{
+ const file=path.join(__dirname,'../src/screens/ProjectHubScreen.tsx');
+ const ast=ts.createSourceFile(file,fs.readFileSync(file,'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+ const labels=new Set();
+ function visit(node){
+  if(ts.isCallExpression(node)&&node.expression.getText(ast)==='button'&&ts.isStringLiteral(node.arguments[0]))labels.add(node.arguments[0].text);
+  if(ts.isPropertyAssignment(node)&&node.name.getText(ast)==='text'&&ts.isStringLiteral(node.initializer))labels.add(node.initializer.text);
+  if(ts.isVariableDeclaration(node)&&node.name.getText(ast)==='hubTabs')for(const tab of node.initializer.expression.elements)labels.add(tab.elements[1].text);
+  if(ts.isVariableDeclaration(node)&&node.name.getText(ast)==='factLabels')for(const fact of node.initializer.properties)labels.add(fact.initializer.text);
+  ts.forEachChild(node,visit);
+ }
+ visit(ast);
+ assert.ok(labels.has('Photo album')&&labels.has('Elapsed work hours')&&labels.has('Choose a valid report range of at most 31 calendar days.'));
+ for(const label of labels){
+  assert.ok(copy.screenCopy[label],label);
+  for(const [i,lang] of ['es','fr'].entries())assert.equal(t(label,lang),copy.screenCopy[label][i],`${lang}: ${label}`);
+ }
+ assert.equal(t('Keep audio only','es'),'Conservar solo el audio');
+ assert.equal(t('Keep audio only','fr'),'Garder uniquement l’audio');
+ assert.equal(t('YYYY-MM-DD','fr'),'YYYY-MM-DD'); // Required input format.
 });
