@@ -30,7 +30,7 @@ function fixture({ status = 200, mime = 'application/pdf', length = '4', body = 
     }; }
   }
   const headers = {
-    'content-type': mime, 'content-length': '2', 'x-chat-attachment-bytes': length, 'content-disposition': "attachment; filename*=UTF-8''Safety%20Plan.pdf"
+    'content-type': mime, 'content-length': '2', 'x-chat-attachment-bytes': length, 'content-disposition': options?.disposition ?? "attachment; filename*=UTF-8''Safety%20Plan.pdf"
   };
   const sharing = {
     isAvailableAsync: async () => true, shareAsync: async (...args) => calls.push(['share', ...args]),
@@ -148,4 +148,30 @@ test('ownership loss in opening phase never hands private data to another app', 
   await assert.rejects(f.run(), /view changed/);
   assert.equal(f.calls.some(x => x[0] === 'share'), false);
   assert.ok(f.calls.some(x => x[0] === 'delete'));
+});
+
+test('names fitting the native byte budget reach the chooser unchanged, with original MIME', async () => {
+  for (const [name, mime] of [
+    ['release-v2 '.repeat(13) + 'Final.PDF', 'application/pdf'],
+    ['物流'.repeat(28) + '📦.mp4', 'video/mp4'],
+  ]) {
+    const f = fixture({ mime, options: { disposition: "attachment; filename*=UTF-8''" + encodeURIComponent(name) } });
+    await f.run();
+    assert.equal(f.calls.find(x => x[0] === 'share')[1], 'file:///cache/' + name);
+    assert.equal(f.calls.find(x => x[0] === 'share')[2].mimeType, mime);
+  }
+});
+
+test('overlong Unicode names are shortened by UTF-8 bytes without cutting a code point or extension', async () => {
+  const f = fixture({ mime: 'audio/mp4', options: {
+    disposition: "attachment; filename*=UTF-8''" + encodeURIComponent('📦'.repeat(120) + '.m4a'),
+  } });
+  await f.run();
+  const name = f.calls.find(x => x[0] === 'share')[1].split('/').at(-1);
+  assert.equal(name, '📦'.repeat(59) + '.m4a');
+  assert.equal(Buffer.byteLength(name), 240);
+  const cjk = f.c.exportFilename(null, '証'.repeat(200) + '.pdf');
+  assert.match(cjk, /^証+\.pdf$/u);
+  assert.equal(Buffer.byteLength(cjk), 238);
+  assert.equal(f.c.exportFilename(null, '  ..  '), 'attachment');
 });

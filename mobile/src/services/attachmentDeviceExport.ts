@@ -7,6 +7,19 @@ const uuid = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
 const directFile = new RegExp(`^/chat/attachments/${uuid}/content$`, 'i');
 const latestBytes = 25 * 1024 * 1024;
 const localRetentionMs = 60 * 60_000;
+// Leave headroom below the common 255-byte filename component limit.
+const cacheNameBytes = 240;
+
+function clipUtf8(value: string, maxBytes: number) {
+  let result = '';
+  for (const character of value) {
+    const code = character.charCodeAt(0);
+    maxBytes -= character.length === 2 ? 4 : code <= 0x7f ? 1 : code <= 0x7ff ? 2 : 3;
+    if (maxBytes < 0) break;
+    result += character;
+  }
+  return result;
+}
 
 export const canOfferChatFileExport = (path: string) => directFile.test(path);
 export function exportFilename(value: string | null, fallback: string) {
@@ -16,10 +29,16 @@ export function exportFilename(value: string | null, fallback: string) {
   if (utf8) {
     try { name = decodeURIComponent(utf8); } catch { /* Use safe fallback. */ }
   }
-  return (name.split(/[\\/]/).pop() || '')
+  const safe = (name.split(/[\\/]/).pop() || '')
     .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069<>:"|?*]/g, '_')
-    .replace(/^\.+|[. ]+$/g, '').replace(/^\s+/, '').replace(/[\uD800-\uDFFF]/gu, '_')
-    .replace(/^(.{1,100})(?:.*?)(\.[a-z0-9]{1,10})$/iu, '$1$2').slice(0, 112) || 'attachment';
+    .replace(/[\uD800-\uDFFF]/gu, '_')
+    .replace(/^[.\s]+|[.\s]+$/g, '');
+  if (!safe) return 'attachment';
+  if (clipUtf8(safe, cacheNameBytes) === safe) return safe;
+  const suffix = /\.[a-z0-9]{1,10}$/i.exec(safe)?.[0] ?? '';
+  const stem = suffix ? safe.slice(0, -suffix.length) : safe;
+  const shortened = clipUtf8(stem, cacheNameBytes - suffix.length).replace(/[. ]+$/g, '');
+  return (shortened || 'attachment') + suffix;
 }
 
 type ExportPhase = 'downloading' | 'opening';
