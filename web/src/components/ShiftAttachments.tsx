@@ -1,4 +1,4 @@
-import React, {useEffect,useLayoutEffect,useRef,useState} from 'react';
+import React, {useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {Alert,Box,Button,Paper,Stack,Typography} from '@mui/material';
 import {API_BASE} from '../services/api';
 import {captureAuthSession,getAuthRevision} from '../services/authSession';
@@ -22,14 +22,14 @@ export default function ShiftAttachments({shiftId,oldUrl}:{shiftId:string;oldUrl
   const [revision,setRevision]=useState(0);
   const authRevision=getAuthRevision();
   const identity=snapshot(), auth=captureAuthSession();
-  const scope=JSON.stringify([shiftId,revision,authRevision]);
+  // A -> B -> A is a new visit, not authority to resurrect A's old rows or handlers.
+  const scope=useMemo(()=>Symbol('shift attachment view'),[shiftId,revision,authRevision]);
   const onPage=useRef(document.visibilityState!=='hidden');
-  const epoch=useRef({scope,active:true});
-  const current=()=>onPage.current&&document.visibilityState!=='hidden'&&epoch.current.scope===scope&&epoch.current.active&&auth.isCurrent()&&!!identity;
-  if(epoch.current.scope!==scope)epoch.current={scope,active:true};
-  const [files,setFiles]=useState<{scope:string;rows:Item[]}|null>(null);
-  const [image,setImage]=useState<{scope:string;name:string;url:string}|null>(null);
-  const [message,setMessage]=useState<{scope:string;text:string}|null>(null);
+  const activeView=useRef<symbol|null>(null);
+  const current=()=>onPage.current&&document.visibilityState!=='hidden'&&activeView.current===scope&&auth.isCurrent()&&!!identity;
+  const [files,setFiles]=useState<{scope:symbol;rows:Item[]}|null>(null);
+  const [image,setImage]=useState<{scope:symbol;name:string;url:string}|null>(null);
+  const [message,setMessage]=useState<{scope:symbol;text:string}|null>(null);
   const input=useRef<HTMLInputElement>(null);
   const pending=useRef<AbortController|null>(null), read=useRef<AbortController|null>(null), object=useRef<string|null>(null);
   const [previewBusy,setPreviewBusy]=useState(false),[mutating,setMutating]=useState(false);
@@ -40,8 +40,9 @@ export default function ShiftAttachments({shiftId,oldUrl}:{shiftId:string;oldUrl
     object.current=null;
   };
   useLayoutEffect(()=>{
+    activeView.current=scope;
     const invalidate=()=>{
-      epoch.current.active=false;
+      if(activeView.current===scope)activeView.current=null;
       writeLock.current=null;read.current?.abort();resetPreview();
       setRevision(v=>v+1);
     };
@@ -55,7 +56,7 @@ export default function ShiftAttachments({shiftId,oldUrl}:{shiftId:string;oldUrl
     return ()=>{
       window.removeEventListener('auth-session-changed',invalidate);window.removeEventListener('popstate',invalidate);window.removeEventListener('pagehide',leave);window.removeEventListener('pageshow',enter);
       document.removeEventListener('visibilitychange',visible);
-      if(epoch.current.scope===scope)epoch.current.active=false;
+      if(activeView.current===scope)activeView.current=null;
       writeLock.current=null;read.current?.abort();resetPreview();
     };
   },[scope]);
@@ -76,7 +77,7 @@ export default function ShiftAttachments({shiftId,oldUrl}:{shiftId:string;oldUrl
         &&typeof item.file_name==='string'&&typeof item.file_url==='string'&&typeof item.preview_available==='boolean')});
     }catch{if(eligible())setMessage({scope,text:'Could not load files for this shift.'});}
   };
-  useEffect(()=>{epoch.current.active=true;setPreviewBusy(false);setMutating(false);void load();},[scope]);
+  useEffect(()=>{setPreviewBusy(false);setMutating(false);void load();},[scope]);
   const rows=current()&&files?.scope===scope?files.rows:[];
   const workingImage=current()&&image?.scope===scope&&image.url===object.current?image:null;
   const show=async (file:Item)=>{

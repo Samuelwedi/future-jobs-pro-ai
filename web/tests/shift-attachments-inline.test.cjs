@@ -9,6 +9,7 @@ function fixture(){
   createElement:(type,props,...children)=>({type,props:props||{},children}),
   useRef(value){const i=slot++;return slots[i]??(slots[i]={current:value});},
   useState(value){const i=slot++;if(!(i in slots))slots[i]=value;return[slots[i],v=>{slots[i]=typeof v==='function'?v(slots[i]):v;}];},
+  useMemo(fn,deps){const i=slot++;const old=slots[i];if(!old||deps.some((v,k)=>v!==old.deps[k]))slots[i]={deps,value:fn()};return slots[i].value;},
   useEffect:(fn,d)=>track(effects,fn,d),useLayoutEffect:(fn,d)=>track(layouts,fn,d),
  };
  const events=()=>{const handlers=new Map();return{addEventListener:(e,f)=>{handlers.set(e,f)},removeEventListener:(e,f)=>{if(handlers.get(e)===f)handlers.delete(e);},dispatch(e){handlers.get(e)?.();}};};
@@ -34,7 +35,7 @@ function fixture(){
  async function load(){render();requests[0].resolve({ok:true,json:async()=>({success:true,files:[row,{...row,id:id(5),file_name:'schedule.pdf',preview_available:false}]})});await tick();}
  const image=()=>visit(tree).find(n=>n.props.component==='img');
  const jpeg=()=>({ok:true,headers:{get:k=>k==='content-type'?'image/jpeg':'4'},blob:async()=>new Blob([Uint8Array.of(255,216,255,0)],{type:'image/jpeg'})});
- return {load,selector,requests,tick,revoke,image,jpeg,render,replace(){auth++;window.dispatch('auth-session-changed');},switchShift(){shiftId=id(8);render();}};
+ return {load,selector,requests,tick,revoke,image,jpeg,render,replace(){auth++;window.dispatch('auth-session-changed');},switchShift(n=8){shiftId=id(n);render();}};
 }
 test('preview uses authenticated scoped bytes and is rendered inline; unsupported or legacy files keep explicit open links',async()=>{
  const f=fixture();await f.load();
@@ -53,4 +54,24 @@ test('shift or account replacement aborts pending preview and does not read stal
   let read=false;req.resolve({...f.jpeg(),blob:async()=>{read=true;}});
   await f.tick();assert.equal(read,false);assert.equal(f.image(),undefined);
  }
+});
+
+test('returning to the same shift hides prior attachment rows until its fresh listing resolves',async()=>{
+ const f=fixture();await f.load();
+ const stalePreview=f.selector('Preview image').props.onClick;
+ const staleRemove=f.selector('Remove').props.onClick;
+ const staleOpen=f.selector('Open original').props.onClick;
+ f.switchShift();f.switchShift(3);
+ assert.equal(f.selector('Preview image'),undefined);
+ assert.equal(f.selector('Open original'),undefined);
+ let prevented=false;staleOpen({preventDefault(){prevented=true;}});
+ assert.equal(prevented,true);
+ const before=f.requests.length;
+ stalePreview();staleRemove();
+ assert.equal(f.requests.length,before);
+ f.requests.at(-1).resolve({ok:true,json:async()=>({success:true,files:[]})});
+ await f.tick();
+ stalePreview();staleRemove();
+ assert.equal(f.requests.length,before);
+ assert.equal(f.selector('Open original'),undefined);
 });
