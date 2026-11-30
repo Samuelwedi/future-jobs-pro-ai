@@ -20,7 +20,8 @@ router.use((req, res, next) => {
   try { (req as any).chatUser = verifyToken(req).id; next(); }
   catch { res.status(401).json({success:false,message:'Sign in to use messages'}); }
 });
-const fileUpload = multer({storage:multer.memoryStorage(),limits:{fileSize:CHAT_FILE_LIMIT,files:1}});
+// Browser and native multipart clients emit UTF-8 filename parameters.
+const fileUpload = multer({defParamCharset:'utf8',storage:multer.memoryStorage(),limits:{fileSize:CHAT_FILE_LIMIT,files:1}});
 const photoUpload = multer({storage:multer.memoryStorage(),limits:{fileSize:5*1024*1024,files:1}});
 const parseFile = (parser:any) => (req:Request,res:Response,next:any) => parser(req,res,(err:any) => {
  if(err)return res.status(400).json({success:false,message:err.code==='LIMIT_FILE_SIZE'?'File is too large':err.message}); next();
@@ -491,7 +492,7 @@ router.post('/room/:roomId/attachments', async(req,res,next)=>{
  let committed=false;
  try {
   if(!req.file)return res.status(400).json({success:false,message:'Choose a file'});
-  const filename=safeFilename(req.file.originalname);
+  const filename=safeFilename(req.file.originalname,'device-download');
   let mime:string;
   try{mime=chatFileType(filename,req.file.buffer);}
   catch(error:any){return res.status(400).json({success:false,message:error.message||'Choose a supported file'});}

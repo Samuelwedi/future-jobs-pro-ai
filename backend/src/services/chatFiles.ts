@@ -22,6 +22,21 @@ export function chatFileType(name:string, bytes:Buffer):string {
  if(/\.(docx|xlsx|pptx)$/i.test(name)&&head.toString('ascii',0,2)!=='PK')throw new Error('Invalid Office document');
  return type;
 }
-export function safeFilename(name:string):string {
- return path.basename(name.replace(/\\/g,'/')).replace(/[\x00-\x1f\x7f"<>]/g,'_').slice(0,180)||'attachment';
+export function safeFilename(name:string,target?:'device-download'):string {
+ const base=path.basename(name.replace(/\\/g,'/'));
+ // Leave the support service's existing filename policy unchanged.
+ if(target!=='device-download')return base.replace(/[\x00-\x1f\x7f"<>]/g,'_').slice(0,180)||'attachment';
+ const portable=base.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069<>:"|?*]/g,'_')
+  .replace(/[\uD800-\uDFFF]/gu,'_').replace(/^[.\s]+|[.\s]+$/g,'');
+ const maxBytes=240;
+ if(Buffer.byteLength(portable)<=maxBytes)return portable||'attachment';
+ const suffix=/\.[a-z0-9]{1,10}$/i.exec(portable)?.[0]??'';
+ const stem=suffix?portable.slice(0,-suffix.length):portable;
+ let clipped='',length=suffix.length;
+ for(const char of stem){
+  length+=Buffer.byteLength(char);
+  if(length>maxBytes)break;
+  clipped+=char;
+ }
+ return (clipped.replace(/[. ]+$/g,'')||'attachment')+suffix;
 }
