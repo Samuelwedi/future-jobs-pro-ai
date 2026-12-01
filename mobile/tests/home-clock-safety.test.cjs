@@ -29,3 +29,18 @@ test('existing projectless entries remain finishable but do not acquire invented
 test('invalid clock-out location is omitted rather than blocking completion or inventing origin',async()=>{const c=setup();c.activeTimeEntry={id:'entry'};c.currentLocation={coords:{latitude:NaN,longitude:200}};c.api.post=async(...args)=>{c.calls.push(args);return {success:true,timeEntryId:'entry',clockOut:'2026-11-11T10:00:00Z'};};await handler('handleClockOut',c)();assert.equal(c.calls[0][1].latitude,null);assert.equal(c.calls[0][1].longitude,null);assert.equal(c.activeTimeEntry,null);});
 test('location failure can recover on refresh and stale lookup cannot change replacement session',async()=>{const c=setup();let permission='denied',fail=false;c.setCurrentLocation=v=>c.currentLocation=v;c.Location={requestForegroundPermissionsAsync:async()=>({status:permission}),getCurrentPositionAsync:async()=>{if(fail)throw Error('GPS');return {coords:{latitude:1,longitude:2}};}};const refresh=handler('refreshLocation',c);await refresh();assert.equal(c.currentLocation,null);permission='granted';fail=true;await refresh();assert.equal(c.currentLocation,null);fail=false;await refresh();assert.equal(c.currentLocation.coords.latitude,1);c.Location.getCurrentPositionAsync=async()=>{c.authCurrent=false;return {coords:{latitude:3,longitude:4}};};await refresh();assert.equal(c.currentLocation.coords.latitude,1);});
 test('foreground GPS cancels pending location after cleanup and after synchronous session replacement',async()=>{let callback;function visit(n){if(ts.isCallExpression(n)&&n.expression.getText(ast)==='useEffect'&&n.arguments[0]?.getText(ast).includes('api.postForegroundGps'))callback=n.arguments[0];ts.forEachChild(n,visit);}visit(ast);assert.ok(callback);for(const mode of ['cleanup','session','current']){const c=setup(),wait=deferred();let tick,posts=0;c.isClockedIn=true;c.activeTimeEntry={id:'entry',project_id:'project'};c.gpsIntervalRef={current:null};c.setInterval=fn=>{tick=fn;return 1;};c.clearInterval=()=>{};c.console={error:()=>{}};c.Location={getCurrentPositionAsync:()=>wait.promise};c.api.postForegroundGps=async(data,owner,current)=>{assert.equal(current(),true);assert.equal(data.timeEntryId,'entry');posts++;};const effect=vm.runInNewContext(ts.transpileModule('result = '+callback.getText(ast),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,c),cleanup=effect(),pending=tick();if(mode==='cleanup')cleanup();else if(mode==='session')c.authCurrent=false;wait.resolve({coords:{latitude:0,longitude:0}});await pending;assert.equal(posts,mode==='current'?1:0);}});
+
+test('schedule selection clocks into its project, not into an unrelated selected project or an attested shift', async()=>{
+ const c=setup();
+ c.selectionMode='schedule';c.selectedSchedule={id:'scheduled-assignment',date:'2026-11-11',project_id:'linked-project',project_name:'Linked project'};
+ c.selectionRef.current=c.selectionKey='schedule:scheduled-assignment';
+ await handler('handleClockIn',c)();
+ assert.equal(c.calls.length,1);
+ assert.equal(c.calls[0][1].projectId,'linked-project');
+ assert.equal(c.calls[0][1].shiftId,undefined);
+ assert.equal(c.activeTimeEntry.project_id,'linked-project');
+ assert.equal(c.activeTimeEntry.project_name,'Linked project');
+ assert.match(source,/Clock in to project/);
+ assert.match(source,/it does not mark that shift attended/);
+ assert.doesNotMatch(source,/Start verified shift|activeTimeEntry\.project_name \|\| firstProject/);
+});

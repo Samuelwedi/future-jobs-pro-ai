@@ -432,7 +432,6 @@ function HomeWorkspace() {
   ];
 
   const todayLabel = new Intl.DateTimeFormat(lang, { weekday: 'long', month: 'long', day: 'numeric' }).format(new Date());
-  const firstProject = selectedProject || projects[0];
   const primaryShift = selectedSchedule || schedules[0];
   const readinessItems = [
     { icon: 'location-on', label: currentLocation ? t("Location ready") : t("Locating…"), color: currentLocation ? '#34D399' : '#FBBF24' },
@@ -508,14 +507,14 @@ function HomeWorkspace() {
               <View style={[investorStyles.statusDot, isClockedIn && investorStyles.statusDotActive]} />
               <Text style={[investorStyles.statusText, isClockedIn && investorStyles.statusTextActive]}>{isClockedIn ? t("SHIFT IN PROGRESS") : t("READY FOR THE DAY")}</Text>
             </View>
-            <MaterialIcons name={isClockedIn ? 'verified' : 'shield'} size={20} color={isClockedIn ? '#A7F3D0' : '#67E8F9'} />
+            <MaterialIcons name={isClockedIn ? 'schedule' : 'play-circle-outline'} size={20} color={isClockedIn ? '#A7F3D0' : '#67E8F9'} />
           </View>
 
           {isClockedIn ? (
             <>
               <Text style={investorStyles.heroEyebrow}>{t("CURRENT SESSION")}</Text>
               <Text style={investorStyles.liveTimer}>{formatElapsed(elapsedSeconds)}</Text>
-              <Text style={investorStyles.heroTitle}>{activeTimeEntry.project_name || firstProject?.name || t("Work in progress")}</Text>
+              <Text style={investorStyles.heroTitle}>{activeTimeEntry.project_name || t("Work in progress")}</Text>
               <Text style={investorStyles.heroCopy}>{t("Your clock session is active. GPS availability is shown below.")}</Text>
               <View style={investorStyles.sessionSignals}>
                 <View style={investorStyles.signal}><MaterialIcons name="my-location" size={16} color="#A7F3D0" /><Text style={investorStyles.signalText}>{gpsStatus}</Text></View>
@@ -527,7 +526,7 @@ function HomeWorkspace() {
             <>
               <Text style={investorStyles.heroEyebrow}>{t("YOUR WORKDAY")}</Text>
               <Text style={investorStyles.heroTitle}>{t('Everything ready.\nStart with confidence.')}</Text>
-              <Text style={investorStyles.heroCopy}>{t("Choose today’s project or scheduled shift. Future Jobs will connect time, GPS, media, and job context automatically.")}</Text>
+              <Text style={investorStyles.heroCopy}>{t("Choose a project to clock in. A scheduled shift selects its linked project; it does not mark that shift attended.")}</Text>
               <View style={investorStyles.modeSwitch}>
                 <TouchableOpacity style={[investorStyles.modeButton, selectionMode === 'project' && investorStyles.modeButtonActive]} disabled={clockBusy} onPress={() => setSelectionMode('project')}><Text style={[investorStyles.modeText, selectionMode === 'project' && investorStyles.modeTextActive]}>{t("Projects")}</Text></TouchableOpacity>
                 <TouchableOpacity style={[investorStyles.modeButton, selectionMode === 'schedule' && investorStyles.modeButtonActive]} disabled={clockBusy} onPress={() => setSelectionMode('schedule')}><Text style={[investorStyles.modeText, selectionMode === 'schedule' && investorStyles.modeTextActive]}>{t("Today’s schedule")}</Text></TouchableOpacity>
@@ -552,7 +551,7 @@ function HomeWorkspace() {
                 <Text style={{color: '#67E8F9'}}>{t("Refresh location")}</Text>
               </TouchableOpacity>
               <TouchableOpacity style={[investorStyles.clockInButton, {opacity: !clockBusy && clockChecked && (selectionMode === 'project' ? selectedProject : selectedSchedule) ? 1 : 0.45}]} disabled={clockBusy || !clockChecked || !(selectionMode === 'project' ? selectedProject : selectedSchedule)} onPress={handleClockIn}>
-                <LinearGradient colors={['#67E8F9', '#22D3EE']} style={investorStyles.clockInGradient}><View style={investorStyles.clockIcon}><MaterialIcons name="play-arrow" size={21} color="#06121D" /></View><Text style={investorStyles.clockInText}>{t("Start verified shift")}</Text><MaterialIcons name="arrow-forward" size={20} color="#06121D" /></LinearGradient>
+                <LinearGradient colors={['#67E8F9', '#22D3EE']} style={investorStyles.clockInGradient}><View style={investorStyles.clockIcon}><MaterialIcons name="play-arrow" size={21} color="#06121D" /></View><Text style={investorStyles.clockInText}>{t("Clock in to project")}</Text><MaterialIcons name="arrow-forward" size={20} color="#06121D" /></LinearGradient>
               </TouchableOpacity>
             </>
           )}
