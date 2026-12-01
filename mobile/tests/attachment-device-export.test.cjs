@@ -128,7 +128,7 @@ test('suggested filenames keep unicode and suffix, strip path/control, and safel
 
 test('ordinary chat offers a dedicated control without exporting evidence through the new path', () => {
   const component = readFileSync(filePath('components/MediaAttachment.tsx'), 'utf8');
-  assert.match(component, /canOfferChatFileExport\(path\)&&<SaveMediaFile/);
+  assert.match(component, /chatExport&&!open&&<SaveMediaFile/);
   assert.match(readFileSync(filePath('screens/ChatScreen.tsx'), 'utf8'), /<MediaAttachment sessionCurrent=\{isCurrent\}/);
 });
 

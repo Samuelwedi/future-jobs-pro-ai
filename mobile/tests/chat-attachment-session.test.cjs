@@ -13,3 +13,85 @@ test('token lookup and download completions are session-fenced before download o
 test('session changes or unmounts during share availability prevent opening the OS share chooser',async()=>{for(const change of ['auth','unmount']){const c=setup(),wait=deferred();c.uri='file:///cached.pdf';c.Sharing.isAvailableAsync=()=>wait.promise;const share=handler('share',c),first=share();await share();if(change==='auth')c.auth=false;else c.alive.current=false;const before=c.events.length;wait.resolve(true);await first;assert.equal(c.events.length,before);assert.equal(c.sharing.current,false);}});
 test('shared file opens once with a current session and suppresses late errors after account change',async()=>{const c=setup();c.uri='file:///cached.pdf';let calls=0;const wait=deferred();c.Sharing.shareAsync=()=>{calls++;return wait.promise;};const share=handler('share',c),first=share();await new Promise(setImmediate);await share();assert.equal(calls,1);c.auth=false;wait.reject(Error('late'));await first;assert.equal(c.events.length,0);});
 test('chat supplies session fence and viewer masks stale modal content while leaving support prop optional',()=>{const chat=fs.readFileSync(path.join(__dirname,'../src/screens/ChatScreen.tsx'),'utf8');assert.match(chat,/<MediaAttachment sessionCurrent=\{isCurrent\}/);assert.match(source,/sessionCurrent\?:\(\)=>boolean/);assert.match(source,/visible=\{open&&current\(\)\}/);});
+
+function renderAttachment(route, { scoped = true } = {}) {
+  const cells = [];
+  let index = 0, authorized = true, tree;
+  const element = (type, props, ...children) => ({ type, props: props || {}, children: children.flat() });
+  const hook = value => { const slot = index++; if (!(slot in cells)) cells[slot] = value; return slot; };
+  const react = {
+    createElement: element, useEffect: () => {},
+    useRef: value => cells[hook({ current: value })],
+    useState: value => { const slot = hook(value); return [cells[slot], v => { cells[slot] = v; }]; }
+  };
+  const Save = () => {}, Modal = () => {};
+  const calls = [];
+  const libraries = {
+    react: { ...react, default: react },
+    'react-native': Object.fromEntries(['View','Text','TouchableOpacity','Image','ScrollView','ActivityIndicator'].map(name => [name,name])),
+    '../context/LanguageContext': { useLang: () => ({ t: (key, opts) => key.replace('{name}', opts?.name ?? '') }) },
+    './AdaptiveModal': { AdaptiveModal: Modal },
+    './SaveMediaFile': { default: Save },
+    '../services/attachmentDeviceExport': { canOfferChatFileExport: p => /^\/chat\/attachments\/[a-f0-9-]{36}\/content$/.test(p) },
+    '../services/api': { API_URL: 'https://example.test', api: { getToken: async () => 'session' } },
+    'expo-file-system/legacy': { cacheDirectory: 'file:///cache/', downloadAsync: async () => ({ status: 200, headers: { 'Content-Type': 'application/pdf' } }), deleteAsync: async () => {} },
+    'expo-sharing': { isAvailableAsync: async () => true, shareAsync: async (...args) => calls.push(args) },
+  };
+  const context = { exports: {}, require: id => libraries[id] || {} };
+  vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { module: 1, target: 9, jsx: ts.JsxEmit.React } }).outputText, context);
+  const draw = () => {
+    index = 0;
+    tree = context.exports.default({ path: route, name: 'Équipe finale.pdf', mime: 'application/pdf', sessionCurrent: scoped ? () => authorized : undefined });
+  };
+  draw();
+  const search = (predicate, root = tree) => {
+    const found = [];
+    const walk = node => { if (!node || typeof node !== 'object') return; if (predicate(node)) found.push(node); node.children.forEach(walk); };
+    walk(root);
+    return found;
+  };
+  const getByLabel = (name, root) => search(n => n.type === 'TouchableOpacity' &&
+    (n.props.accessibilityLabel === name || n.children.some(c => c?.children?.includes(name))), root)[0];
+  const save = root => search(n => n.type === Save, root);
+  const modal = () => search(n => n.type === Modal)[0];
+  const open = async () => { getByLabel('View Équipe finale.pdf').props.onPress(); await new Promise(setImmediate); draw(); };
+  return { draw, save, open, modal, getByLabel, calls, revoke: () => { authorized = false; } };
+}
+
+const fixtureId = '923edcd9-af56-4100-a64c-892ea8cf3746';
+test('ordinary chat viewer offers one guarded original-name exporter and invalidates earlier visits immediately', async () => {
+  const f = renderAttachment('/chat/attachments/' + fixtureId + '/content');
+  assert.equal(f.save().length, 1);
+  const row = f.save()[0].props.current;
+  assert.equal(row(), true);
+  await f.open();
+  assert.equal(row(), false);
+  assert.equal(f.save().length, 1);
+  const inside = f.save(f.modal())[0].props;
+  assert.equal(inside.name, 'Équipe finale.pdf');
+  assert.equal(inside.light, true);
+  assert.equal(inside.current(), true);
+  assert.equal(f.getByLabel('Open or save', f.modal()), undefined);
+  f.modal().props.onRequestClose();
+  assert.equal(inside.current(), false);
+  f.draw();
+  await f.open();
+  assert.equal(inside.current(), false);
+  const newer = f.save(f.modal())[0].props.current;
+  assert.equal(newer(), true);
+  f.revoke();
+  assert.equal(newer(), false);
+  assert.equal(f.calls.length, 0);
+});
+
+test('support and task evidence keep the existing chooser and do not use the ordinary chat exporter', async () => {
+  for (const route of ['/support/attachments/' + fixtureId + '/content',
+    '/tasks/' + fixtureId + '/evidence/' + fixtureId + '/content']) {
+    const f = renderAttachment(route, { scoped: route.startsWith('/support/') });
+    await f.open();
+    assert.equal(f.save().length, 0);
+    f.getByLabel('Open or save', f.modal()).props.onPress();
+    await new Promise(setImmediate);
+    assert.equal(f.calls.length, 1);
+  }
+});

@@ -16,9 +16,19 @@ export default function MediaAttachment({path,name,mime,sessionCurrent,onViewerV
  const {t}=useLang();
  const [uri,setUri]=useState('');const [open,setOpen]=useState(false);const [busy,setBusy]=useState(false);const [error,setError]=useState('');
  const alive=useRef(true);const local=useRef('');const downloading=useRef(false);const sharing=useRef(false);
+ const [visit,setVisit]=useState(0);
+ const activeVisit=useRef(0);const viewerShown=useRef(false);
+ const chatExport=!!sessionCurrent&&canOfferChatFileExport(path);
  const viewerCallback=useRef(onViewerVisibilityChange);viewerCallback.current=onViewerVisibilityChange;
- const showViewer=(visible:boolean)=>{viewerCallback.current?.(visible);setOpen(visible);};
+ const showViewer=(visible:boolean)=>{
+  if(viewerShown.current!==visible){
+   viewerShown.current=visible;
+   setVisit(++activeVisit.current);
+  }
+  viewerCallback.current?.(visible);setOpen(visible);
+ };
  const current=()=>alive.current&&(!sessionCurrent||sessionCurrent());
+ const exportCurrent=(inViewer:boolean)=>()=>current()&&viewerShown.current===inViewer&&activeVisit.current===visit;
  useEffect(()=>{alive.current=true;return()=>{alive.current=false;viewerCallback.current?.(false);if(local.current)void FileSystem.deleteAsync(local.current,{idempotent:true}).catch(()=>{});};},[]);
  const load=async()=>{
   if(downloading.current||!current())return;
@@ -49,8 +59,9 @@ export default function MediaAttachment({path,name,mime,sessionCurrent,onViewerV
   finally{sharing.current=false;}
  };
  return <View><TouchableOpacity accessibilityRole="button" accessibilityLabel={t('View {name}',{name})} disabled={busy} onPress={()=>void load()} style={{paddingVertical:12}}><Text style={{color:'#136D87',fontWeight:'700'}}>{busy?t('Loading…'):`${t(mime.startsWith('image/')?'Photo':mime.startsWith('video/')?'Video':mime.startsWith('audio/')?'Audio':'Document')}: ${name}`}</Text><Text style={{color:'#526675'}}>{t("Tap to view or play")}</Text></TouchableOpacity>{!!error&&<Text accessibilityRole="alert" style={{color:'#EF4444'}}>{error}</Text>}
- {sessionCurrent&&canOfferChatFileExport(path)&&<SaveMediaFile key={path} path={path} name={name} current={current}/>}
+ {chatExport&&!open&&<SaveMediaFile key={path+visit} path={path} name={name} current={exportCurrent(false)}/>}
  <Modal visible={open&&current()} onRequestClose={()=>showViewer(false)} animationType="slide"><View style={{flex:1,backgroundColor:'#07111F',padding:16}}><TouchableOpacity accessibilityRole="button" onPress={()=>showViewer(false)} style={{padding:16}}><Text style={{color:'#67E8F9'}}>{t("Close viewer")}</Text></TouchableOpacity><Text numberOfLines={2} style={{color:'#FFF',padding:12}}>{name}</Text>{busy&&<ActivityIndicator/>}
  {open&&current()&&uri&&(mime.startsWith('image/')?<ScrollView maximumZoomScale={5} minimumZoomScale={1} contentContainerStyle={{flexGrow:1,justifyContent:'center'}}><Image accessibilityLabel={name} source={{uri}} resizeMode="contain" style={{width:'100%',height:450}}/></ScrollView>:mime.startsWith('video/')?<Video uri={uri}/>:mime.startsWith('audio/')?<Audio uri={uri}/>:<Text style={{color:'#FFF',padding:24}}>{t("Use Open or save to view this document in a compatible app.")}</Text>)}
- <TouchableOpacity accessibilityRole="button" onPress={()=>void share()} disabled={!uri} style={{padding:18}}><Text style={{color:'#67E8F9'}}>{t("Open or save")}</Text></TouchableOpacity></View></Modal></View>;
+ {chatExport ? (open&&current()&&<SaveMediaFile key={path+visit} path={path} name={name} current={exportCurrent(true)} light/>)
+ : <TouchableOpacity accessibilityRole="button" onPress={()=>void share()} disabled={!uri} style={{padding:18}}><Text style={{color:'#67E8F9'}}>{t("Open or save")}</Text></TouchableOpacity>}</View></Modal></View>;
 }
