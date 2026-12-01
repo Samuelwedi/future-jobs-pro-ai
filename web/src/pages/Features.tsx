@@ -8,7 +8,7 @@ import {
 import { Link as RouterLink } from 'react-router-dom';
 
 const allFeatures = [
-  { icon: <PhotoCamera sx={{ fontSize: 40, color: '#00D4FF' }} />, title: 'AI Photo Compliance', desc: 'Review automated photo-quality feedback before upload. Evidence still requires human review and does not guarantee a dispute outcome.' },
+  { icon: <PhotoCamera sx={{ fontSize: 40, color: '#00D4FF' }} />, title: 'Photo Quality Checks', desc: 'Get feedback on image size, lighting, and detail after uploading a photo. This does not verify safety gear or replace human review.' },
   { icon: <LocationOn sx={{ fontSize: 40, color: '#4CAF50' }} />, title: 'GPS Breadcrumb Trails', desc: 'Review recorded location samples and timestamps. Coverage depends on device permissions, connectivity and GPS accuracy.' },
   { icon: <Mic sx={{ fontSize: 40, color: '#FF9800' }} />, title: 'Voice‑to‑Text Notes', desc: 'Hands‑free documentation. Speak your notes and our AI creates professional summaries.' },
   { icon: <Security sx={{ fontSize: 40, color: '#E91E63' }} />, title: 'Auto‑Dispute Evidence', desc: 'One click generates a tamper‑proof PDF with all evidence. Win disputes instantly.' },

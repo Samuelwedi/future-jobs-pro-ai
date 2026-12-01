@@ -5,9 +5,9 @@ import {
 import { ExpandMore, Search } from '@mui/icons-material';
 
 const faqs = [
-  { q: 'What is Future Jobs Pro AI?', a: 'It is an AI‑powered workforce management platform that combines GPS time tracking, AI photo compliance, voice‑to‑text notes, and automatic dispute evidence generation to help field service businesses prove work and get paid faster.', cat: 'General' },
+  { q: 'What is Future Jobs Pro AI?', a: 'It is an AI‑powered workforce management platform that combines GPS time tracking, automated photo quality checks, voice‑to‑text notes, and evidence exports for field service teams.', cat: 'General' },
   { q: 'How does the free trial work?', a: 'Your 14‑day free trial gives you full access to all features. No credit card is required to start. At the end, choose a paid plan to continue.', cat: 'General' },
-  { q: 'How does AI photo compliance work?', a: 'Our AI analyzes photos in real‑time for lighting, sharpness, and GPS location, giving an immediate compliance score. Photos scoring 70+ are dispute‑ready.', cat: 'Features' },
+  { q: 'What do the photo quality checks measure?', a: 'After upload, the app checks image size, lighting, and detail. This is a photo quality check, not a safety inspection. It does not detect safety gear or verify GPS location, and a high score does not guarantee a dispute outcome.', cat: 'Features' },
   { q: 'Is GPS tracking always on?', a: 'No. GPS is only active when an employee is clocked in. It stops automatically when they clock out. We never track outside of work hours.', cat: 'Features' },
   { q: 'What payment methods do you accept?', a: 'We accept all major credit cards through Stripe, and ACH bank transfers for annual plans.', cat: 'Pricing' },
   { q: 'Can I cancel anytime?', a: 'Yes! Cancel anytime from your account settings. No long‑term contracts or cancellation fees.', cat: 'Pricing' },
