@@ -4,6 +4,8 @@ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),ts=r
 const root=path.join(__dirname,'../src');
 function load(file,requireFn){const c={exports:{},require:requireFn,Date,Error};vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(root,file),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,c);return c.exports;}
 const {scheduleCalendar,CALENDAR_TIME_NOTICE,CALENDAR_INVALID,CALENDAR_OVERNIGHT}=load('utils/scheduleCalendar.ts');
+const { scheduleViewRange, stepScheduleView } = load('utils/scheduleViewRange.ts', require);
+const { calendarDate } = load('utils/calendarDate.ts');
 const shift=(changes={})=>({id:'shift-1',date:'2026-11-09',start_time:'09:00:00',end_time:'17:30:15',name:'Roof inspection',project_name:'École Nord',project_address:'12 Main St',notes:'Bring ladder',...changes});
 const options=(changes={})=>({companyId:'company',start:'2026-11-01',end:'2026-11-30',timeNotice:CALENDAR_TIME_NOTICE,now:new Date('2026-11-11T12:34:56.000Z'),...changes});
 const unfolded=s=>s.replace(/\r\n /g,'');
@@ -64,7 +66,7 @@ test('later exports prune only generated files older than 24 hours; recent, fore
 });
 const screen=fs.readFileSync(path.join(root,'screens/ScheduleScreen.tsx'),'utf8'),ast=ts.createSourceFile('ScheduleScreen.tsx',screen,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 function handler(name,c){let expression;function visit(n){if(ts.isVariableDeclaration(n)&&n.name.getText(ast)===name)expression=n.initializer;ts.forEachChild(n,visit);}visit(ast);assert.ok(expression,name);return vm.runInNewContext(ts.transpileModule('result = '+expression.getText(ast),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,c);}
-function screenFixture(){const c={...require('date-fns'),Date,Error,Symbol,console:{log(){},error(){}},scheduleCalendar,CALENDAR_TIME_NOTICE,scheduleScope:'scope',currentScheduleScope:{current:'scope'},focusActive:{current:true},mounted:{current:true},authCurrent:true,requestNumber:{current:1},exportLock:{current:null},loadedSchedule:{current:null},user:{id:'owner',companyId:'company'},selectedEmployeeId:'employee',selectedEmployeeName:'Jean Martin',selectedDate:new Date(2026,10,9),currentMonth:new Date(2026,10,9),viewMode:'day',events:[],requests:[],t:(text,params={})=>text.replace(/\{(\w+)\}/g,(match,key)=>params[key]??match)};
+function screenFixture(){const c={...require('date-fns'),scheduleViewRange,stepScheduleView,calendarDate,Date,Error,Symbol,console:{log(){},error(){}},scheduleCalendar,CALENDAR_TIME_NOTICE,scheduleScope:'scope',currentScheduleScope:{current:'scope'},focusActive:{current:true},mounted:{current:true},authCurrent:true,requestNumber:{current:1},exportLock:{current:null},loadedSchedule:{current:null},user:{id:'owner',companyId:'company'},selectedEmployeeId:'employee',selectedEmployeeName:'Jean Martin',selectedDate:new Date(2026,10,9),viewMode:'day',events:[],requests:[],t:(text,params={})=>text.replace(/\{(\w+)\}/g,(match,key)=>params[key]??match)};
  c.loadedSchedule.current={shifts:[shift()],start:'2026-11-09',end:'2026-11-09',scope:'scope',request:1,isSessionCurrent:()=>c.authCurrent};c.api={captureSessionGuard:()=>()=>c.authCurrent,get:url=>new Promise((resolve,reject)=>c.requests.push({url,resolve,reject}))};c.Alert={alert:(...args)=>c.events.push(['alert',...args])};for(const setter of ['setShifts','setExportReady','setExporting','setRefreshing','setLoading'])c[setter]=value=>c.events.push([setter,value]);c.shareCalendarFile=async(contents,current)=>{if(current())c.events.push(['share',contents]);};return c;}
 const confirmation=c=>c.events.find(e=>e[0]==='alert'&&e[1]==='Export calendar file');const tick=()=>new Promise(setImmediate);
 test('only explicit confirmation shares the full loaded range, disclosing employee/count/dates/timezone',async()=>{
@@ -106,4 +108,43 @@ test('overnight floating end date follows backend operations through month/year/
 
 test('overnight dates outside the four-digit calendar range never create an invalid file',()=>{
  assert.throws(()=>scheduleCalendar([shift({date:'9999-12-31',start_time:'22:00',end_time:'06:00'})],options({start:'9999-12-31',end:'9999-12-31'})),{message:CALENDAR_INVALID});
+});
+
+test('actual range nav handler and fetch advance by selected view, with correct edges',async()=>{
+ const cases=[
+  ['day', 2026,11,31,1,'2027-01-01','2027-01-01'],
+  ['week',2026,11,31,1,'2027-01-04','2027-01-10'],
+  ['3days',2026,11,31,-1,'2026-12-28','2026-12-30'],
+  ['month',2028,0,31,1,'2028-01-31','2028-03-05'],
+ ];
+ for(const [mode,y,m,d,dir,start,end] of cases){
+  const c=screenFixture(); c.viewMode=mode; c.selectedDate=new Date(y,m,d,12);
+  c.setSelectedDate=apply=>{c.selectedDate=apply(c.selectedDate);};
+  handler('navigateRange',c)(dir);
+  const pending=handler('fetchShifts',c)();
+  assert.match(c.requests[0].url,new RegExp('start='+start+'&end='+end+'$'),mode);
+  c.requests[0].resolve({shifts:[shift({date:start})]});await pending;
+  assert.equal(c.loadedSchedule.current.start,start);
+  assert.equal(c.loadedSchedule.current.end,end);
+  handler('chooseCalendarExport',c)();assert.ok(confirmation(c)[2].includes(start+' to '+end));
+ }
+});
+test('selected local range persists on view switch and remains correct through Calgary DST',()=>{
+ const old=process.env.TZ;
+ try{process.env.TZ='America/Edmonton';
+  const start=new Date(2026,2,7,12), next=stepScheduleView(start,'3days',1);
+  assert.equal(calendarDate(next),'2026-03-10');
+  for(const [mode,left,right] of [['month','2026-02-23','2026-04-05'],['week','2026-03-09','2026-03-15'],['3days','2026-03-10','2026-03-12'],['day','2026-03-10','2026-03-10']]){
+   const range=scheduleViewRange(next,mode);assert.equal(calendarDate(range.start),left);assert.equal(calendarDate(range.end),right);
+  }
+  assert.equal(calendarDate(stepScheduleView(next,'3days',-1)),'2026-03-07');
+ }finally{if(old===undefined)delete process.env.TZ;else process.env.TZ=old;}
+});
+test('screen grid and fetch share the same range; narrow views use per-cell weekdays',()=>{
+ assert.match(screen,/eachDayOfInterval\(\{ start: calStart, end: calEnd \}\)/);
+ assert.equal((screen.match(/scheduleViewRange\(selectedDate, viewMode\)/g)||[]).length,2);
+ assert.match(screen,/narrow && .*format\(day, 'EEE'\)/);
+ assert.match(screen,/accessibilityLabel=\{t\("Previous schedule range"\)\}/);
+ assert.match(screen,/accessibilityLabel=\{t\("Next schedule range"\)\}/);
+ const {screenCopy}=load('services/screenTranslations.ts');for(const key of ['Previous schedule range','Next schedule range'])assert.equal(screenCopy[key].length,2);
 });

@@ -13,11 +13,11 @@ import { searchSchedule, visibleSchedule } from '../utils/scheduleSearch';
 import { scheduleCalendar, CALENDAR_TIME_NOTICE } from '../utils/scheduleCalendar';
 import { shareCalendarFile } from '../services/calendarShare';
 import { calendarDate, parseCalendarDate } from '../utils/calendarDate';
+import { scheduleViewRange, stepScheduleView, type ScheduleViewMode } from '../utils/scheduleViewRange';
 import { api } from '../services/api';
 import { MaterialIcons } from '@expo/vector-icons';
 import {
-  format as formatDate, startOfMonth, endOfMonth, startOfWeek, endOfWeek,
-  addDays, subMonths, addMonths, isSameMonth, isSameDay,
+  format as formatDate, eachDayOfInterval, isSameMonth, isSameDay,
 } from 'date-fns';
 
 interface Shift {
@@ -67,15 +67,14 @@ export default function ScheduleScreen() {
   const [selectedShift, setSelectedShiftState] = useState<Shift | null>(null);
   const selectedShiftRef=useRef<Shift|null>(null);
   const setSelectedShift=(next:Shift|null)=>{selectedShiftRef.current=next;setSelectedShiftState(next);};
-  const [viewMode, setViewMode] = useState<'month' | 'week' | '3days' | 'day'>('month');
+  const [viewMode, setViewMode] = useState<ScheduleViewMode>('month');
   const [selectedDate, setSelectedDate] = useState(new Date());
-  const [currentMonth, setCurrentMonth] = useState(new Date());
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string>(user?.id || '');
   const [selectedEmployeeName, setSelectedEmployeeName] = useState(t("My Schedule"));
   const [showEmployeePicker, setShowEmployeePicker] = useState(false);
 
-  const scheduleScope = JSON.stringify([user?.id, user?.companyId, user?.role, selectedEmployeeId, viewMode, selectedDate.getTime(), currentMonth.getTime()]);
+  const scheduleScope = JSON.stringify([user?.id, user?.companyId, user?.role, selectedEmployeeId, viewMode, selectedDate.getTime()]);
   const currentScheduleScope = useRef(scheduleScope);
   currentScheduleScope.current = scheduleScope;
   const focusActive = useRef(false);
@@ -109,25 +108,9 @@ export default function ScheduleScreen() {
     const isCurrent = () => request === requestNumber.current && scope === currentScheduleScope.current && focusActive.current && isSessionCurrent();
     loadedSchedule.current = null;
     setExportReady(false);
-    let start: string, end: string;
-    const d = selectedDate;
-    switch (viewMode) {
-      case 'month':
-        start = format(startOfWeek(startOfMonth(currentMonth), {weekStartsOn:1}), 'yyyy-MM-dd');
-        end = format(endOfWeek(endOfMonth(currentMonth), {weekStartsOn:1}), 'yyyy-MM-dd');
-        break;
-      case 'week':
-        start = format(startOfWeek(d, { weekStartsOn: 1 }), 'yyyy-MM-dd');
-        end = format(endOfWeek(d, { weekStartsOn: 1 }), 'yyyy-MM-dd');
-        break;
-      case '3days':
-        start = format(d, 'yyyy-MM-dd');
-        end = format(addDays(d, 2), 'yyyy-MM-dd');
-        break;
-      default:
-        start = format(d, 'yyyy-MM-dd');
-        end = start;
-    }
+    const range = scheduleViewRange(selectedDate, viewMode);
+    const start = calendarDate(range.start);
+    const end = calendarDate(range.end);
 
     try {
       const userId = selectedEmployeeId || user?.id;
@@ -165,7 +148,7 @@ export default function ScheduleScreen() {
     void fetchShifts();
     if (canManage) void fetchEmployees();
     return () => { selectedShiftRef.current=null; requestNumber.current += 1; employeeRequestNumber.current += 1; focusActive.current = false; loadedSchedule.current = null; };
-  }, [selectedDate, viewMode, selectedEmployeeId, currentMonth, user?.id, user?.companyId, user?.role, canManage]));
+  }, [selectedDate, viewMode, selectedEmployeeId, user?.id, user?.companyId, user?.role, canManage]));
 
   const onRefresh = () => { setRefreshing(true); fetchShifts(); };
 
@@ -212,18 +195,12 @@ export default function ScheduleScreen() {
       { cancelable: true, onDismiss: cancel });
   };
 
-  // Calendar helpers
-  const monthStart = startOfMonth(currentMonth);
-  const monthEnd = endOfMonth(currentMonth);
-  const calStart = viewMode === 'month' ? startOfWeek(monthStart, {weekStartsOn:1}) : viewMode === 'week' ? startOfWeek(selectedDate,{weekStartsOn:1}) : selectedDate;
-  const calEnd = viewMode === 'month' ? endOfWeek(monthEnd,{weekStartsOn:1}) : viewMode === 'week' ? endOfWeek(selectedDate,{weekStartsOn:1}) : viewMode === '3days' ? addDays(selectedDate,2) : selectedDate;
+  const { start: calStart, end: calEnd } = scheduleViewRange(selectedDate, viewMode);
+  const narrow = viewMode === 'day' || viewMode === '3days';
+  const rangeTitle = viewMode === 'month' ? format(selectedDate, 'MMMM yyyy') :
+    viewMode === 'day' ? format(calStart, 'PP') : `${format(calStart, 'PP')} – ${format(calEnd, 'PP')}`;
 
-  const calendarDays: Date[] = [];
-  let d = calStart;
-  while (d <= calEnd) {
-    calendarDays.push(d);
-    d = addDays(d, 1);
-  }
+  const calendarDays = eachDayOfInterval({ start: calStart, end: calEnd });
 
   const getUTCDateString = calendarDate;
 
@@ -245,8 +222,8 @@ export default function ScheduleScreen() {
     Linking.openURL(url);
   };
 
-  const navigateMonth = (dir: number) => {
-    setCurrentMonth(prev => dir === -1 ? subMonths(prev, 1) : addMonths(prev, 1));
+  const navigateRange = (direction: -1 | 1) => {
+    setSelectedDate(previous => stepScheduleView(previous, viewMode, direction));
   };
 
   const openCreateShift = () => {
@@ -277,6 +254,8 @@ export default function ScheduleScreen() {
         {(['month', 'week', '3days', 'day'] as Array<typeof viewMode>).map(m => (
           <TouchableOpacity
             key={m}
+            accessibilityRole="button"
+            accessibilityState={{ selected: viewMode === m }}
             onPress={() => setViewMode(m)}
             style={[styles.viewModeBtn, viewMode === m && styles.viewModeBtnActive]}
           >
@@ -292,35 +271,39 @@ export default function ScheduleScreen() {
       </TouchableOpacity>
 
       <View style={styles.monthNav}>
-        <TouchableOpacity onPress={() => navigateMonth(-1)}>
+        <TouchableOpacity accessibilityRole="button" accessibilityLabel={t("Previous schedule range")} style={styles.rangeArrow} onPress={() => navigateRange(-1)}>
           <MaterialIcons name="chevron-left" size={28} color="#00D4FF" />
         </TouchableOpacity>
-        <Text style={styles.monthTitle}>{format(currentMonth, 'MMMM yyyy')}</Text>
-        <TouchableOpacity onPress={() => navigateMonth(1)}>
+        <Text style={styles.monthTitle}>{rangeTitle}</Text>
+        <TouchableOpacity accessibilityRole="button" accessibilityLabel={t("Next schedule range")} style={styles.rangeArrow} onPress={() => navigateRange(1)}>
           <MaterialIcons name="chevron-right" size={28} color="#00D4FF" />
         </TouchableOpacity>
       </View>
 
-      <View style={styles.dayHeaders}>
+      {!narrow && <View style={styles.dayHeaders}>
         {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => (
           <Text key={day} style={styles.dayHeaderText}>{t(day)}</Text>
         ))}
-      </View>
+      </View>}
 
       <View style={styles.calendarGrid}>
-        {calendarDays.map((day, idx) => {
+        {calendarDays.map(day => {
           const dateStr = getUTCDateString(day);
           const isSelected = isSameDay(day, selectedDate);
           const isToday = isSameDay(day, new Date());
-          const isCurrentMonth = isSameMonth(day, currentMonth);
+          const inRangeMonth = viewMode !== 'month' || isSameMonth(day, selectedDate);
           const hasShift = shiftDates.has(dateStr);
 
           return (
             <TouchableOpacity
-              key={idx}
+              key={dateStr}
+              accessibilityRole="button"
+              accessibilityLabel={format(day, 'PPPP')}
+              accessibilityState={{ selected: isSelected }}
               style={[
                 styles.dayCell,
-                !isCurrentMonth && styles.dayOtherMonth,
+                narrow && styles.narrowDayCell,
+                !inRangeMonth && styles.dayOtherMonth,
                 isSelected && styles.daySelected,
                 isToday && styles.dayToday,
               ]}
@@ -328,11 +311,12 @@ export default function ScheduleScreen() {
             >
               <Text style={[
                 styles.dayText,
-                !isCurrentMonth && styles.dayTextOtherMonth,
+                !inRangeMonth && styles.dayTextOtherMonth,
                 isSelected && styles.dayTextSelected,
               ]}>
                 {format(day, 'd')}
               </Text>
+              {narrow && <Text style={[styles.dayText, isSelected && styles.dayTextSelected]}>{format(day, 'EEE')}</Text>}
               {hasShift && <View style={styles.dot} />}
             </TouchableOpacity>
           );
@@ -519,15 +503,17 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingVertical: 8,
   },
-  monthTitle: { color: '#FFF', fontSize: 18, fontWeight: 'bold' },
+  rangeArrow: { minWidth: 44, minHeight: 44, justifyContent: 'center', alignItems: 'center' },
+  monthTitle: { flex: 1, textAlign: 'center', color: '#FFF', fontSize: 16, fontWeight: 'bold' },
   dayHeaders: {
     flexDirection: 'row',
     justifyContent: 'space-around',
     paddingVertical: 8,
+    paddingHorizontal: 10,
     borderBottomWidth: 1,
     borderBottomColor: '#333',
   },
-  dayHeaderText: { color: '#888', fontSize: 13, fontWeight: '600', width: 40, textAlign: 'center' },
+  dayHeaderText: { color: '#888', fontSize: 13, fontWeight: '600', width: '14.28%', textAlign: 'center' },
   calendarGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -541,6 +527,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     borderRadius: 8,
   },
+  narrowDayCell: { flex: 1, width: undefined, aspectRatio: undefined, minHeight: 56 },
   dayOtherMonth: { opacity: 0.3 },
   daySelected: { backgroundColor: '#00D4FF' },
   dayToday: { borderWidth: 1, borderColor: '#FF9800' },
