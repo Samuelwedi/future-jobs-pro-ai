@@ -601,6 +601,8 @@ class ApiService {
         const metadata = uploadMetadata(asset.uri, field, asset);
         const form = new FormData();
         form.append(field, { uri: asset.uri, name: metadata.name, type: metadata.type } as any);
+        // React Native escapes the multipart filename, not this text field.
+        if (kind === 'attachments') form.append('originalFileName', metadata.name);
         return write(`/chat/room/${encodeURIComponent(roomId)}/${kind}`, form, true);
       },
     };

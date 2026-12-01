@@ -4,12 +4,12 @@ function deferred(){let resolve,reject;const promise=new Promise((a,b)=>{resolve
 function setup(){let requestInterceptor,responseFailure,read=async key=>key==='userData'?JSON.stringify(owner):'token',online=async()=>true,response=async()=>({data:{success:true,message:{id:'msg'}}}),beforeSend=async()=>{},remove=async()=>{};const sent=[],queued=[];
  const client={interceptors:{request:{use:fn=>requestInterceptor=fn},response:{use:(_ok,fail)=>responseFailure=fail}}};
  for(const verb of ['get','post'])client[verb]=async(url,...args)=>{const [data,config]=verb==='post'?args:[undefined,args[0]];await beforeSend();const request={...config,headers:{...config?.headers}};await requestInterceptor(request);sent.push({url,data,config:request});try{return await response();}catch(e){e.config=request;return responseFailure(e);}};
- const context={exports:{},__DEV__:false,process:{env:{}},console:{warn:()=>{},error:()=>{}},FormData:class {append(){}},require:name=>{
+ const context={exports:{},__DEV__:false,process:{env:{}},console:{warn:()=>{},error:()=>{}},FormData:class {parts=[];append(...part){this.parts.push(part);}},require:name=>{
  if(name==='axios')return {default:{create:()=>client}};
  if(name==='expo-secure-store')return {getItemAsync:(...args)=>read(...args),deleteItemAsync:()=>remove(),setItemAsync:async()=>{}};
  if(name==='react-native')return {Platform:{OS:'ios'}};
  if(name==='./offlineService')return {checkOnlineStatus:()=>online(),getOnlineStatus:()=>false,queueAction:async action=>queued.push(action),requiresOnlineConfirmation:url=>/^\/chat(?:\/|$)/.test(url)};
- if(name==='../utils/uploadMetadata')return {uploadMetadata:()=>({name:'file.pdf',type:'application/pdf'})};
+ if(name==='../utils/uploadMetadata')return {uploadMetadata:(_uri,_field,asset)=>({name:asset?.name||'file.pdf',type:'application/pdf'})};
  if(name==='expo-file-system/legacy')return {};throw Error(name);}};
  vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(process.env.CHAT_SOURCE_ROOT || path.join(__dirname,'..'),'src/services/api.ts'),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,context);
  const api=context.exports.api;api.token='token';return {api,sent,queued,get responseFailure(){return responseFailure;},set response(fn){response=fn;},set beforeSend(fn){beforeSend=fn;},set read(fn){read=fn;},set online(fn){online=fn;},set remove(fn){remove=fn;}};
@@ -259,4 +259,17 @@ test('history per-request generation fences reach actual transport dispatch, lat
     assert.equal(f.sent.length, stage === 'dispatch' ? 0 : 1);
     assert.equal(f.api.token, 'token'); assert.equal(unauthorized, 0); assert.equal(subscription, 0);
   }
+});
+test('only ordinary chat attachments send display filename as a raw UTF-8 text field',async()=>{
+  const f=setup(), session=await f.api.openChatSession('room',owner,()=>true);
+  const name='Plan d’été 100% 📦.pdf';
+  await session.upload('attachments',{uri:'file:///receipt.pdf',name});
+  await session.upload('photo',{uri:'file:///avatar.jpg',name:'avatar.jpg'});
+  assert.equal(f.sent[0].data.parts[0][0],'file');
+  assert.equal(f.sent[0].data.parts[0][1].name,name);
+  assert.equal(f.sent[0].data.parts[1][0],'originalFileName');
+  assert.equal(f.sent[0].data.parts[1][1],name);
+  assert.equal(f.sent[0].data.parts.length,2);
+  assert.equal(f.sent[1].data.parts.length,1);
+  assert.equal(f.sent[1].data.parts[0][0],'photo');
 });

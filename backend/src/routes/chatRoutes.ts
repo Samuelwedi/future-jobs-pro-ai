@@ -20,7 +20,7 @@ router.use((req, res, next) => {
   try { (req as any).chatUser = verifyToken(req).id; next(); }
   catch { res.status(401).json({success:false,message:'Sign in to use messages'}); }
 });
-// Browser and native multipart clients emit UTF-8 filename parameters.
+// Browser filenames can include raw UTF-8 parameters. Native percent escapes are handled below.
 const fileUpload = multer({defParamCharset:'utf8',storage:multer.memoryStorage(),limits:{fileSize:CHAT_FILE_LIMIT,files:1}});
 const photoUpload = multer({storage:multer.memoryStorage(),limits:{fileSize:5*1024*1024,files:1}});
 const parseFile = (parser:any) => (req:Request,res:Response,next:any) => parser(req,res,(err:any) => {
@@ -492,7 +492,13 @@ router.post('/room/:roomId/attachments', async(req,res,next)=>{
  let committed=false;
  try {
   if(!req.file)return res.status(400).json({success:false,message:'Choose a file'});
-  const filename=safeFilename(req.file.originalname,'device-download');
+  const wireName=req.file.originalname;
+  const original=req.body?.originalFileName;
+  // Accept the optional label only when it matches React Native's filename
+  // serialization. Never decode a legacy/browser filename globally.
+  const matchesNative=typeof original==='string'&&original.length>0&&original.length<=4096&&
+   encodeURIComponent(original.replace(/\//g,'_'))===wireName;
+  const filename=safeFilename(matchesNative?original:wireName,'device-download');
   let mime:string;
   try{mime=chatFileType(filename,req.file.buffer);}
   catch(error:any){return res.status(400).json({success:false,message:error.message||'Choose a supported file'});}

@@ -46,6 +46,7 @@ test('private chat attachments, room photos, and effective profile rates',async(
   const history=(await (await request('/api/chat/messages/group-test',boss)).json()).messages;assert.equal(history[0].attachment_id,sent.attachment_id);assert.equal(history[0].attachment_name,'proof.pdf');
   for(const [original,expected] of [
     ['Plan d’été 📦.pdf','Plan d’été 📦.pdf'],
+    ['Literal %20.pdf','Literal %20.pdf'],
     ['a'.repeat(190)+'.pdf','a'.repeat(190)+'.pdf'],
     ['証'.repeat(110)+'.pdf','証'.repeat(78)+'.pdf'],
   ]){
@@ -59,6 +60,33 @@ test('private chat attachments, room photos, and effective profile rates',async(
    assert.equal(response.headers.get('content-type'),'application/pdf');
    assert.equal(await response.text(),'%PDF-1.4\nTest');
   }
+  // React Native percent-encodes the multipart filename, but sends strings as raw UTF-8.
+  const uploadNative=(name,metadata)=>{
+   const bound='future-chat-native-fixture';
+   const values=metadata.map(value=>'--'+bound+'\r\nContent-Disposition: form-data; name="originalFileName"\r\n\r\n'+value+'\r\n');
+   const file='--'+bound+'\r\nContent-Disposition: form-data; name="file"; filename="'+encodeURIComponent(name.replace(/\//g,'_'))+'"\r\nContent-Type: application/pdf\r\n\r\n%PDF-1.4\nTest\r\n';
+   return fetch(base+'/api/chat/room/group-test/attachments',{method:'POST',headers:{Authorization:'Bearer '+jwt.sign({id:worker},process.env.JWT_SECRET),'Content-Type':'multipart/form-data; boundary='+bound},body:file+values.join('')+'--'+bound+'--\r\n'});
+  };
+  for(const [wire,metadata,expected] of [
+   ['Delivery proof.pdf',['Delivery proof.pdf'],'Delivery proof.pdf'],
+   ['Plan d’été 📦.pdf',['Plan d’été 📦.pdf'],'Plan d’été 📦.pdf'],
+   ['100% complete.pdf',['100% complete.pdf'],'100% complete.pdf'],
+   ['Literal %20.pdf',['Literal %20.pdf'],'Literal %20.pdf'],
+   ['証'.repeat(110)+'.pdf',['証'.repeat(110)+'.pdf'],'証'.repeat(78)+'.pdf'],
+   ['proof.pdf',['renamed.png'],'proof.pdf'],
+   ['proof.pdf',['unrelated.pdf'],'proof.pdf'],
+   ['proof.pdf',['first.pdf','second.pdf'],'proof.pdf'],
+   ['Legacy proof.pdf',[],'Legacy%20proof.pdf'],
+  ]){
+   const result=await uploadNative(wire,metadata);assert.equal(result.status,201);
+   const {message}=await result.json();assert.equal(message.attachment_name,expected);
+   const response=await request('/api/chat/attachments/'+message.attachment_id+'/content',boss);
+   assert.equal(response.status,200);
+   assert.equal(response.headers.get('content-disposition'),"attachment; filename*=UTF-8''"+encodeURIComponent(expected));
+   assert.equal(response.headers.get('content-type'),'application/pdf');
+   assert.deepEqual(Buffer.from(await response.arrayBuffer()),Buffer.from('%PDF-1.4\nTest'));
+  }
+  assert.equal((await uploadNative('unapproved.exe',['friendly.pdf'])).status,400);
   const detail=(await (await request('/api/chat/room/group-test/details',boss)).json()).room;assert.equal(detail.can_edit_photo,true);
   assert.equal((await (await request('/api/chat/room/group-test/details',worker)).json()).room.can_edit_photo,false);
   const photo=new FormData();photo.append('photo',new Blob(['fake']),'photo.jpg');assert.equal((await request('/api/chat/room/group-test/photo',worker,'POST',photo)).status,403);
