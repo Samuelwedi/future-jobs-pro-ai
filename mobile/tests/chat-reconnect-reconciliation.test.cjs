@@ -204,3 +204,44 @@ test('native header does not reuse stale route names or confuse group and peer p
   assert.deepEqual(render('room', {is_group:true,name:'Group',other_user_avatar:'peer.jpg'}), ['Group',undefined]);
   assert.deepEqual(render('support-ticket-1', null), ['Stale route name',undefined]);
 });
+
+test('native refreshes direct identity on foreground return and ignores older responses', async () => {
+  const f=fixture(); await f.start();
+  f.foreground('background');
+  assert.equal(f.room.current(),false);
+  f.foreground('active');
+  assert.equal(f.roomReads.length,2);
+  const direct={id:'room',is_group:false,other_user_name:'Current',other_user_avatar:'one.jpg'};
+  f.roomReads[1].resolve({success:true,room:direct}); await settle();
+  f.room.resolve({success:true,room:{...direct,other_user_name:'Old'}}); await settle();
+  assert.equal(f.c.room.other_user_name,'Current');
+  f.foreground('background'); f.foreground('active');
+  f.roomReads[2].resolve({success:true,room:{...direct,other_user_name:'Next',other_user_avatar:null,can_edit_photo:true}}); await settle();
+  assert.equal(f.c.room.other_user_name,'Next');
+  assert.equal(f.c.room.other_user_avatar,null);
+  assert.equal(f.c.room.can_edit_photo,undefined);
+  f.cleanup();
+});
+test('native reconnect does not overwrite group presentation', async () => {
+  const f=fixture(); await f.start();
+  f.room.resolve({success:true,room:{id:'room',is_group:true,avatar_url:'group.jpg'}}); await settle();
+  await f.join(); f.fire('disconnect'); await f.join();
+  f.foreground('background'); f.foreground('active'); await settle();
+  assert.equal(f.roomReads.length,1);
+  assert.equal(f.c.room.avatar_url,'group.jpg'); f.cleanup();
+});
+test('native rejoin refreshes a direct room with one pending read, then guards account changes', async () => {
+  const f=fixture(); await f.start();
+  const direct={id:'room',is_group:false,other_user_name:'First',other_user_avatar:'first.jpg'};
+  f.room.resolve({success:true,room:direct}); await settle();
+  await f.join(); assert.equal(f.roomReads.length,1);
+  for (let i=0;i<3;i++) { f.fire('disconnect'); await f.join(); }
+  assert.equal(f.roomReads.length,2);
+  f.roomReads[1].resolve({success:true,room:{...direct,other_user_name:'Current'}}); await settle();
+  assert.equal(f.c.room.other_user_name,'Current');
+  f.fire('disconnect'); await f.join(); assert.equal(f.roomReads.length,3);
+  f.c.auth=false; assert.equal(f.roomReads[2].current(),false);
+  f.roomReads[2].resolve({success:true,room:{...direct,other_user_name:'Stale'}}); await settle();
+  assert.equal(f.c.room.other_user_name,'Current');
+  f.cleanup();
+});

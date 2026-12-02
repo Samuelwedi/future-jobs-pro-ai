@@ -32,7 +32,7 @@ const settle = () => new Promise(setImmediate);
 const message = (id, extra = {}) => ({ id, room_id: 'room', company_id: 'company', sender_id: 'owner',
   created_at: '2026-11-11T12:00:00Z', message: id, ...extra });
 function fixture() {
-  const open = deferred(), room = deferred(), reads = [], joins = [], events = [], listeners = new Map();
+  const open = deferred(), room = deferred(), roomReads = [], reads = [], joins = [], events = [], listeners = new Map();
   let inFlight = 0, maxInFlight = 0, disconnects = 0, sockets = 0;
   const c = { denied: { current: false }, roomScopeRevision: { current: 0 }, views: { history: () => false, failed: () => {} }, roomId: 'room', user: { id: 'owner', companyId: 'company', role: 'employee' },
     mounted: { current: true }, sessionRef: { current: null }, socketRef: { current: null },
@@ -55,8 +55,13 @@ function fixture() {
     disconnect: () => { disconnects++; },
   };
   c.io = () => { sockets++; return socket; };
+  let appStateListener;
+  c.AppState = {currentState:'active',addEventListener:(_name,callback)=>{
+    appStateListener=callback;
+    return {remove:()=>{appStateListener=undefined;}};
+  }};
   const session = { token: 'scoped-token', isCurrent: () => c.isCurrent() && c.sessionCurrent,
-    readRoom: () => room.promise,
+    readRoom: current => { const next=roomReads.length ? deferred() : room; next.current=current; roomReads.push(next); return next.promise; },
     readMessages: (options, current) => {
       const read = deferred(); read.options = options; read.current = current; reads.push(read); inFlight++; maxInFlight = Math.max(maxInFlight, inFlight);
       return read.promise.finally(() => { inFlight--; });
@@ -69,7 +74,8 @@ function fixture() {
   }
   const cleanup = evaluate(`result = ${effect.getText(ast)}`, c)();
   const fire = (name, ...args) => { assert.ok(listeners.has(name), `missing ${name}`); listeners.get(name)(...args); };
-  return { c, reads, joins, events, listeners, socket, session, open, room, cleanup, fire,
+  return { c, reads, joins, events, listeners, socket, session, open, room, roomReads, cleanup, fire,
+    foreground(state) { appStateListener?.(state); },
     get maxInFlight() { return maxInFlight; }, get disconnects() { return disconnects; }, get sockets() { return sockets; },
     async start() { open.resolve(session); await settle(); },
     async join() { fire('connect'); joins.at(-1)({ success: true }); await settle(); },

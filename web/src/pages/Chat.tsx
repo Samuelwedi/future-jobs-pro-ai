@@ -269,20 +269,44 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
     historyRef.current = historyController;
     const fetchMessages = () => historyController.refresh();
     void fetchMessages();
-    void session.readRoom().then(data => {
-      if (session.isCurrent() && data?.success === true && data.room?.id === roomId) setRoom(data.room);
-    }).catch(cause => { if (session.isCurrent() && cause?.code === 'CHAT_ACCESS_CHANGED') accessChanged(); });
+    let shownKind: 'unknown' | 'direct' | 'other' = 'unknown';
+    let roomReadPending = false;
+    const refreshRoom = (initial = false) => {
+      if (roomReadPending || !session.isCurrent()
+        || (!initial && (isSupport || shownKind === 'other'))) return;
+      roomReadPending = true;
+      void session.readRoom().then(data => {
+        if (!session.isCurrent() || data?.success !== true || data.room?.id !== roomId) return;
+        if (shownKind === 'unknown') {
+          shownKind = !isSupport && data.room.is_group === false ? 'direct' : 'other';
+          setRoom(data.room);
+        } else if (shownKind === 'direct' && data.room.is_group === false) {
+          setRoom((previous: any) => session.isCurrent() && previous?.id === roomId && previous.is_group === false
+            ? { ...previous, other_user_name: data.room.other_user_name, other_user_avatar: data.room.other_user_avatar }
+            : previous);
+        }
+      }).catch(cause => {
+        if (session.isCurrent() && cause?.code === 'CHAT_ACCESS_CHANGED') accessChanged();
+      }).finally(() => { roomReadPending = false; });
+    };
+    refreshRoom(true);
+
 
     const socket = io(WS_URL, {
       transports: ['websocket', 'polling'], auth: { token: session.token },
       reconnection: true, reconnectionAttempts: Infinity, reconnectionDelay: 500, reconnectionDelayMax: 5000,
     });
+    let joined = false;
     socket.on('connect', () => {
       if (!session.isCurrent()) { socket.disconnect(); return; }
       socket.emit('join-room', roomId, (result: any) => {
         if (!session.isCurrent()) return;
         if (result?.success !== true) { setConnected(false); setError('Could not join this conversation.'); }
-        else { setConnected(true); void fetchMessages(); }
+        else {
+          setConnected(true); void fetchMessages();
+          if (joined) refreshRoom();
+          joined = true;
+        }
       });
     });
     socket.on('disconnect', () => { if (session.isCurrent()) setConnected(false); });

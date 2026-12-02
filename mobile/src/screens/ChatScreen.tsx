@@ -4,7 +4,7 @@ import MediaAttachment from '../components/MediaAttachment';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import {
-  View, Text, StyleSheet, FlatList, TextInput, TouchableOpacity, KeyboardAvoidingView, Keyboard, Platform, Image, ActivityIndicator, ScrollView,
+  View, Text, StyleSheet, FlatList, TextInput, TouchableOpacity, KeyboardAvoidingView, Keyboard, Platform, Image, ActivityIndicator, ScrollView, AppState,
 } from 'react-native';
 import { useNavigation, useRoute, useIsFocused } from '@react-navigation/native';
 import { useAuth } from '../context/AuthContext';
@@ -158,6 +158,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
     let active = true;
     let socket: Socket | null = null;
     let disposeSocket = () => {};
+    let disposeRoomRefresh = () => {};
     const current = () => active && isCurrent() && !denied.current;
     const connect = async () => {
       try {
@@ -173,13 +174,51 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
         // Initial and manual HTTP reads remain independent of socket availability.
         const historyCurrent = (requestedGeneration: HistoryGeneration) => socketCurrent()
           && (requestedGeneration === 'initial' || requestedGeneration === generation);
+        const ordinary = !roomId.startsWith('support-ticket-');
+        let shownKind: 'unknown' | 'direct' | 'other' = 'unknown';
+        let foreground = AppState.currentState === 'active';
+        let visit = 0;
+        let pendingVisit: number | null = null;
+        const refreshRoom = (initial = false) => {
+          if (!socketCurrent() || !foreground || pendingVisit === visit
+            || (!initial && (!ordinary || shownKind === 'other'))) return;
+          const requestVisit = visit;
+          const revision = roomScopeRevision.current;
+          const roomCurrent = () => socketCurrent() && foreground && visit === requestVisit
+            && roomScopeRevision.current === revision;
+          pendingVisit = requestVisit;
+          void session.readRoom(roomCurrent).then(data => {
+            if (!roomCurrent() || data?.success !== true || data.room?.id !== roomId) return;
+            if (shownKind === 'unknown') {
+              shownKind = ordinary && data.room.is_group === false ? 'direct' : 'other';
+              setRoom(data.room);
+            } else if (shownKind === 'direct' && data.room.is_group === false) {
+              // Refresh presentation only. Never restore old group/photo-edit authority.
+              setRoom((previous: any) => roomCurrent() && previous?.id === roomId && previous.is_group === false
+                ? { ...previous, other_user_name: data.room.other_user_name, other_user_avatar: data.room.other_user_avatar }
+                : previous);
+            }
+          }).catch(cause => { if (roomCurrent()) views.failed(cause); }).finally(() => {
+            if (pendingVisit === requestVisit) pendingVisit = null;
+          });
+        };
+        const appState = AppState.addEventListener('change', state => {
+          const next = state === 'active';
+          if (next === foreground) return;
+          foreground = next;
+          visit++;
+          if (next) refreshRoom(shownKind === 'unknown');
+        });
+        disposeRoomRefresh = () => appState.remove();
         const historyController = createChatHistory({
           read: (page, requestCurrent) => session.readMessages({ ...page, views: !roomId.startsWith('support-ticket-') }, requestCurrent),
           accepted: data => {
             const changed = views.history(data) === true;
             if (changed) {
               roomScopeRevision.current++;
+              visit++; shownKind = 'unknown';
               setMessages([]); setRoom(null);
+              refreshRoom(true);
             }
             return changed;
           },
@@ -213,6 +252,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
               setConnected(true);
               setError(previous => previous === t("Could not join conversation") || previous === t("Message connection failed") ? '' : previous);
               historyController.refresh(joinedGeneration);
+              if (joinedGeneration > 1) refreshRoom();
             }
           });
         };
@@ -244,11 +284,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
           socket?.off('connect_error', onConnectError);
           socket?.off('new-message', onMessage);
         };
-        const roomRequestRevision = roomScopeRevision.current;
-        const roomCurrent = () => socketCurrent() && roomScopeRevision.current === roomRequestRevision;
-        void session.readRoom(roomCurrent).then(data => {
-          if (roomCurrent() && data?.success === true && data.room?.id === roomId) setRoom(data.room);
-        }).catch(cause => { if (roomCurrent()) views.failed(cause); });
+        refreshRoom(true);
         historyController.refresh('initial');
       } catch {
         if (current()) setError(t("Conversation could not be loaded"));
@@ -261,6 +297,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
       sessionRef.current = null;
       historyRef.current?.dispose();
       historyRef.current = null;
+      disposeRoomRefresh();
       disposeSocket();
       if (socketRef.current === socket) socketRef.current = null;
       socket?.emit('leave-room', roomId);

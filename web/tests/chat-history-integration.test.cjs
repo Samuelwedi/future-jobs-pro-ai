@@ -6,14 +6,14 @@ const source=fs.readFileSync(path.join(root,'src/pages/Chat.tsx'),'utf8');
 const ast=ts.createSourceFile('Chat.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 const exportsHistory={};vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname,'../src/services/chatHistory.ts'),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,{exports:exportsHistory});
 const evaluate=(code,c)=>vm.runInNewContext(ts.transpileModule(code,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,c);
-function fixture(){
+function fixture(roomDetails){
  const calls=[],pending=[],callbacks={},listeners={},docListeners={},intervals=[];
  const c={isSupport:false,viewsRef:{current:null},privateMembership:{current:null},parseViewHistory:()=>null,roomId:'room',user:{id:'owner',companyId:'company',role:'employee',token:'token'},foreground:{current:{active:true,epoch:1}},sessionRef:{current:null},historyRef:{current:null},historyState:{current:exportsHistory.createHistoryState()},createHistoryController:exportsHistory.createHistoryController,scope:true,messages:[],scrolls:0,WS_URL:'https://example.test'};
- c.isCurrent=()=>c.scope;c.setReady=v=>c.ready=v;c.setConnected=v=>c.connected=v;c.setLoading=v=>c.loading=v;c.setError=v=>c.error=v;c.setRoom=v=>c.room=v;c.setHistory=v=>c.history=v;c.accessChanged=()=>{c.scope=false;c.messages=[];};
+ c.isCurrent=()=>c.scope;c.setReady=v=>c.ready=v;c.setConnected=v=>c.connected=v;c.setLoading=v=>c.loading=v;c.setError=v=>c.error=v;c.setRoom=v=>c.room=typeof v==='function'?v(c.room):v;c.setHistory=v=>c.history=v;c.accessChanged=()=>{c.scope=false;c.messages=[];};
  c.mergeMessages=incoming=>{c.messages=exportsHistory.mergeHistoryRows(c.messages,incoming);};c.messagesEndRef={current:{scrollIntoView:()=>c.scrolls++}};
  c.window={setInterval:fn=>{intervals.push(fn);return 1;},clearInterval:()=>{},setTimeout:fn=>fn(),addEventListener:(k,fn)=>listeners[k]=fn,removeEventListener:(k)=>delete listeners[k]};
  c.document={visibilityState:'visible',addEventListener:(k,fn)=>docListeners[k]=fn,removeEventListener:k=>delete docListeners[k]};
- c.openChatSession=(_room,_owner,current)=>({token:'token',isCurrent:current,readMessages:query=>{calls.push(query);return new Promise((resolve,reject)=>pending.push({resolve,reject}));},readRoom:async()=>({success:true,room:{id:'room'}})});
+ c.openChatSession=(_room,_owner,current)=>({token:'token',isCurrent:current,readMessages:query=>{calls.push(query);return new Promise((resolve,reject)=>pending.push({resolve,reject}));},readRoom:roomDetails|| (async()=>({success:true,room:{id:'room'}}))});
  let ack;c.io=()=>({on:(k,fn)=>callbacks[k]=fn,emit:(k,_room,fn)=>{if(k==='join-room')ack=fn;},disconnect:()=>{}});
  const validator=ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='validMessage');evaluate(validator.getText(ast),c);
  let found;function visit(n){if(ts.isCallExpression(n)&&n.expression.getText(ast)==='useEffect'&&n.arguments[0]?.getText(ast).includes('const fetchMessages'))found=n.arguments[0];ts.forEachChild(n,visit);}visit(ast);assert.ok(found);
@@ -73,4 +73,17 @@ test('web header uses current direct and group details rather than stale navigat
  assert.equal(read({other_user_name:'Current peer'}),'Current peer');
  assert.equal(read({is_group:true,name:'Current group',other_user_name:'Ignored peer'}),'Current group');
  assert.equal(read(null,true),'Stale route name');
+});
+
+test('web socket rejoin refreshes only direct presentation and rejects a late response after cleanup',async()=>{
+ const room={id:'room',is_group:false,other_user_name:'First',other_user_avatar:'first.jpg'};
+ const reads=[];const f=fixture(()=>new Promise(resolve=>reads.push(resolve)));
+ reads[0]({success:true,room});await new Promise(setImmediate);
+ f.join();assert.equal(reads.length,1);
+ f.callbacks.disconnect();f.join();f.join();assert.equal(reads.length,2);
+ reads[1]({success:true,room:{...room,other_user_name:'New',other_user_avatar:null,can_edit_photo:true}});await new Promise(setImmediate);
+ assert.equal(f.c.room.other_user_name,'New'); assert.equal(f.c.room.other_user_avatar,null);assert.equal(f.c.room.can_edit_photo,undefined);
+ f.callbacks.disconnect();f.join();assert.equal(reads.length,3);f.cleanup();
+ reads[2]({success:true,room:{...room,other_user_name:'Late'}});await new Promise(setImmediate);
+ assert.equal(f.c.room.other_user_name,'New');
 });
