@@ -910,6 +910,50 @@ class ApiService {
     return session;
   }
 
+  private profileSession(session: AttachmentSession, current: () => boolean) {
+    const assertCurrent = () => {
+      this.assertAttachmentSession(session);
+      if (!current()) throw new Error('Profile screen changed.');
+    };
+    const verifyOwner = async () => {
+      assertCurrent();
+      const saved = JSON.parse(await SecureStore.getItemAsync('userData') || 'null');
+      assertCurrent();
+      if (saved?.id !== session.ownerId || saved?.companyId !== session.companyId) throw new Error('Account changed.');
+    };
+    const config: EvidenceConfig = {
+      expectedAuthToken:session.token, expectedAuthRevision:session.revision, expectedCurrent:current,
+      expectedBeforeDispatch:verifyOwner, fenceUnauthorizedToCurrent:true,
+    };
+    return {verifyOwner,config};
+  }
+
+  async readOwnProfile<T>(session: AttachmentSession, current: () => boolean): Promise<T> {
+    const {verifyOwner,config} = this.profileSession(session,current);
+    await verifyOwner();
+    const response = await this.client.get<T>('/users/me', config);
+    await verifyOwner();
+    return response.data;
+  }
+
+  async saveProfilePhoto(session: AttachmentSession, fileUri: string, current: () => boolean) {
+    const {verifyOwner,config} = this.profileSession(session,current);
+    await verifyOwner();
+    if (!await checkOnlineStatus()) throw new Error('Connect to the internet to change your profile photo.');
+    await verifyOwner();
+    const form = new FormData();
+    form.append('photo', {uri:fileUri,name:'profile.jpg',type:'image/jpeg'} as any);
+    const response = await this.client.post<{ success: boolean; profilePic?: unknown }>('/users/profile-pic', form, {
+      ...config,headers:{'Content-Type':'multipart/form-data'},
+    });
+    await verifyOwner();
+    const url = response.data?.profilePic;
+    if (response.data?.success !== true || typeof url !== 'string' || !/^https:\/\/[^/\s]+\//i.test(url)) {
+      throw new Error('Profile photo was not confirmed. Reopen your profile.');
+    }
+    return url;
+  }
+
   async taskEvidence(session: AttachmentSession, taskId: string, current: () => boolean, submission?: {requestKey:string;note:string;file?:{uri:string;name:string;mimeType?:string}}, beforeDispatch?: () => Promise<void>) {
     this.assertAttachmentSession(session);
     if (!current()) throw new Error('Task screen changed.');

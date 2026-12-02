@@ -1,6 +1,6 @@
 import OfflineSyncPanel from '../components/OfflineSyncPanel';
 import { AdaptiveModal as Modal } from '../components/AdaptiveModal';
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View, Text, StyleSheet, TouchableOpacity, Alert, ScrollView,
   TextInput,  ActivityIndicator, Image,
@@ -16,14 +16,21 @@ import * as ImageManipulator from 'expo-image-manipulator';
 
 export default function ProfileScreen() {
   const navigation = useNavigation<any>(); // ✅ use any to avoid navigation type errors
-  const { user, logout, refreshUser } = useAuth();
+  const { user, logout, refreshUser, isLogoutPending } = useAuth();
   const { lang, setLang, t } = useLang();
   const [tempUnit, setTempUnit] = useState<'celsius' | 'fahrenheit'>('celsius');
   const [editNameModalVisible, setEditNameModalVisible] = useState(false);
   const [passwordModalVisible, setPasswordModalVisible] = useState(false);
   const [firstName, setFirstName] = useState(user?.firstName || '');
   const [lastName, setLastName] = useState(user?.lastName || '');
-  const [profilePic, setProfilePic] = useState((user as any)?.profilePic || null);
+  const owner = user?.id && user.companyId ? JSON.stringify([user.id, user.companyId]) : null;
+  const ownerRef = useRef(owner);
+  ownerRef.current = owner;
+  const visit = useRef<object | null>(null);
+  const uploadingVisit = useRef<object | null>(null);
+  const avatarRevision = useRef(0);
+  const [avatar, setAvatar] = useState<{ owner: string; url: string | null } | null>(null);
+  const profilePic = avatar && avatar.owner === owner ? avatar.url : user?.profilePic ?? null;
   const [compensation,setCompensation]=useState<any>(null);
   const [profileError,setProfileError]=useState('');
   const [emailVerified, setEmailVerified] = useState<boolean | null>(null);
@@ -43,7 +50,29 @@ export default function ProfileScreen() {
     finally { setVerificationBusy(false); }
   };
 
-  useFocusEffect(useCallback(()=>{let active=true;setCompensation(null);setProfileError('');api.get<{user:any}>('/users/me').then(r=>{if(active){setCompensation(r.user);setProfilePic(r.user.profile_pic);setProfileError('');}}).catch(()=>{if(active)setProfileError(t("Pay rate could not be loaded. Try reopening your profile."));});return()=>{active=false;};},[user?.id]));
+  useFocusEffect(useCallback(() => {
+    if (!owner) return;
+    const scope = {};
+    const sessionCurrent = api.captureSessionGuard();
+    const current = () => visit.current === scope && ownerRef.current === owner && sessionCurrent() && !isLogoutPending();
+    visit.current = scope;
+    setUploading(false);
+    setCompensation(null);
+    setProfileError('');
+    const revision = avatarRevision.current;
+    void api.captureAttachmentSession(user!.id, user!.companyId).then(session =>
+      api.readOwnProfile<{user:any}>(session,current)).then(r => {
+      if (!current() || r.user?.id !== user?.id) return;
+      setCompensation(r.user);
+      if (avatarRevision.current === revision && uploadingVisit.current !== scope) {
+        const pic = r.user.profile_pic;
+        if (pic === null || typeof pic === 'string') setAvatar({ owner, url:pic });
+      }
+    }).catch(() => {
+      if (current()) setProfileError(t("Pay rate could not be loaded. Try reopening your profile."));
+    });
+    return () => { if (visit.current === scope) visit.current = null; };
+  }, [owner, user?.id, isLogoutPending, t]));
   const [uploading, setUploading] = useState(false);
   const [editing, setEditing] = useState(false);
   const [currentPassword, setCurrentPassword] = useState('');
@@ -81,31 +110,36 @@ export default function ProfileScreen() {
   };
 
   const pickProfilePic = async () => {
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ImagePicker.MediaTypeOptions.Images,
-      allowsEditing: true,
-      aspect: [1, 1],
-      quality: 0.8,
-    });
-    if (!result.canceled && result.assets[0]) {
-      setUploading(true);
-      try {
-        const photo=await ImageManipulator.manipulateAsync(result.assets[0].uri,[{resize:{width:512}}],{compress:.85,format:ImageManipulator.SaveFormat.JPEG});
-        const uri=photo.uri;
-        const response = await api.uploadFileWithData<{ success: boolean; profilePic: string }>(
-          '/users/profile-pic',
-          uri,
-          {},
-          'photo'
-        );
-        setProfilePic(response.profilePic);
-        await refreshUser();
-        Alert.alert(t("Success"), t("Profile picture updated"));
-      } catch (err) {
-        Alert.alert(t("Error"), t("Failed to upload profile picture"));
-      } finally {
-        setUploading(false);
-      }
+    const scope = visit.current, id = user?.id, companyId = user?.companyId;
+    if (!scope || !owner || !id || !companyId || uploadingVisit.current !== null || isLogoutPending()) return;
+    const sessionCurrent = api.captureSessionGuard();
+    const current = () => visit.current === scope && ownerRef.current === owner && sessionCurrent() && !isLogoutPending();
+    uploadingVisit.current = scope;
+    setUploading(true);
+    try {
+      const session = await api.captureAttachmentSession(id, companyId);
+      if (!current()) return;
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ImagePicker.MediaTypeOptions.Images,
+        allowsEditing: true, aspect: [1, 1], quality: 0.8,
+      });
+      if (!current() || result.canceled || !result.assets[0]) return;
+      const photo = await ImageManipulator.manipulateAsync(result.assets[0].uri,
+        [{resize:{width:512}}], {compress:.85,format:ImageManipulator.SaveFormat.JPEG});
+      if (!current()) return;
+      const url = await api.saveProfilePhoto(session, photo.uri, current);
+      if (!current()) return;
+      avatarRevision.current++;
+      setAvatar({ owner, url });
+      // The upload is already confirmed; a failed refresh must not suggest
+      // another upload. A reopened profile will fetch the saved picture again.
+      void refreshUser().catch(() => undefined);
+      Alert.alert(t("Success"), t("Profile picture updated"));
+    } catch {
+      if (current()) Alert.alert(t("Error"), t("Failed to upload profile picture"));
+    } finally {
+      if (uploadingVisit.current === scope) uploadingVisit.current = null;
+      if (current()) setUploading(false);
     }
   };
 
