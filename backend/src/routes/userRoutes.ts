@@ -6,6 +6,7 @@ import { Readable } from 'stream';
 import { employeeCompensation } from '../services/employeeCompensation';
 import { chatFileType } from '../services/chatFiles';
 import { pool } from '../config/database';
+import { readDisplayScope, readDisplayChange, readOwnDisplayIdentity, changeOwnDisplayIdentity, DisplayIdentityError } from '../services/displayIdentity';
 
 // Visibility is based on the current database role, never a stale token claim.
 function visibleProfile(row: any) {
@@ -25,6 +26,26 @@ cloudinary.config({
 });
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
+
+// Until the private migration and end-to-end acceptance, this endpoint stays
+// off by default and does not query the preview table.
+const ownDisplayRoute = (write: boolean) => async (req: Request, res: Response) => {
+  res.set('Cache-Control','private, no-store');
+  if (process.env.DISPLAY_PROFILE_ENABLED !== 'true') return res.status(404).json({success:false,code:'DISPLAY_PROFILE_DISABLED'});
+  try {
+    const decoded = verifyToken(req);
+    const actor = { ...decoded, requestCompanyId: res.locals.subscriptionActor?.companyId };
+    const scope = write ? null : readDisplayScope(req.query);
+    const profile = scope ? await readOwnDisplayIdentity(actor,scope)
+      : await changeOwnDisplayIdentity(actor,readDisplayChange(req.body));
+    return res.json({success:true,profile});
+  } catch (error) {
+    if (error instanceof DisplayIdentityError) return res.status(error.status).json({success:false,code:error.code});
+    return res.status(503).json({success:false,code:'DISPLAY_PROFILE_UNAVAILABLE'});
+  }
+};
+router.get('/me/display-profile', ownDisplayRoute(false));
+router.put('/me/display-profile', ownDisplayRoute(true));
 
 // ─── GET /api/users/company ──────────────────────────────────────
 router.get('/company', async (req: Request, res: Response) => {
