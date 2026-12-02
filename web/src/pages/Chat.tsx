@@ -527,6 +527,9 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
     );
   };
 
+  const headerTitle = isSupport ? (roomName || 'Chat')
+    : ((room?.is_group ? room.name : room?.other_user_name) || 'Chat');
+
   if (loading) {
     return (
       <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '70vh' }}>
@@ -544,7 +547,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
           <ArrowBack />
         </IconButton>
         <Avatar src={room?.is_group?room.avatar_url:room?.other_user_avatar} sx={{ bgcolor: '#00D4FF', color: '#071018', width: 38, height: 38, ml: 1 }}><ForumOutlined fontSize="small" /></Avatar>
-        <Box ml={1.5}><Typography variant="h6" sx={{ color: '#FFF', lineHeight: 1.2 }}>{roomName || 'Chat'}</Typography><Typography variant="caption" sx={{ color: connected ? '#58D68D' : '#7D8FA2' }}>{connected ? 'Connected' : 'Reconnecting…'}</Typography></Box>
+        <Box ml={1.5}><Typography variant="h6" sx={{ color: '#FFF', lineHeight: 1.2 }}>{headerTitle}</Typography><Typography variant="caption" sx={{ color: connected ? '#58D68D' : '#7D8FA2' }}>{connected ? 'Connected' : 'Reconnecting…'}</Typography></Box>
         {room?.can_edit_photo && <Button component="label" disabled={!ready || uploading || mediaUncertain} sx={{ml:'auto',color:'#67E8F9'}} startIcon={<AddAPhoto />}>Group photo<input hidden type="file" onClick={beginChooser} ref={element => { if (element) element.oncancel = endChooser; }} accept="image/jpeg,image/png,image/webp" onChange={e=>{endChooser();const file=e.target.files?.[0];if(file)selectFile(file,true);e.target.value='';}} /></Button>}
       </Box>
 

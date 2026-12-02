@@ -418,19 +418,36 @@ router.post('/create-group', async (req: Request, res: Response) => {
 });
 
 router.get('/room/:roomId/details', async (req, res) => {
+ res.set('Cache-Control','private, no-store');
  try {
   const userId=(req as any).chatUser;
   const access=await roomAccess(userId,String(req.params.roomId));
   if(!access.allowed)return res.status(403).json({success:false,message:'Forbidden'});
-  const result=await pool.query(`SELECT id,name,is_group,avatar_url,created_by,
-    CASE WHEN chat_rooms.id ~ '^support-ticket-[a-zA-Z0-9-]+$' THEN
-      (SELECT u.profile_pic FROM chat_room_members m JOIN users u ON u.id=m.user_id WHERE m.room_id=chat_rooms.id AND u.id<>$2 LIMIT 1)
-    ELSE
-      (SELECT u.profile_pic FROM chat_room_members m JOIN users u ON u.id=m.user_id WHERE m.room_id=chat_rooms.id AND u.id<>$2
-       AND u.company_id=chat_rooms.company_id AND COALESCE(u.is_active,TRUE)=TRUE ORDER BY u.id LIMIT 1)
-    END AS other_user_avatar
-    FROM chat_rooms WHERE id=$1`,[req.params.roomId,userId]);
+  // Keep support's ticket-based presentation unchanged. Ordinary details
+  // recheck live membership and company in the same read as peer identity.
+  const isSupport=/^support-ticket-[a-zA-Z0-9-]+$/.test(String(req.params.roomId));
+  const result=isSupport
+    ? await pool.query(`SELECT id,name,is_group,avatar_url,created_by,
+        (SELECT u.profile_pic FROM chat_room_members m JOIN users u ON u.id=m.user_id
+         WHERE m.room_id=chat_rooms.id AND u.id<>$2 LIMIT 1) AS other_user_avatar
+        FROM chat_rooms WHERE id=$1`,[req.params.roomId,userId])
+    : await pool.query(`SELECT cr.id,cr.name,COALESCE(cr.is_group,FALSE) AS is_group,cr.avatar_url,cr.created_by,
+        peer.profile_pic AS other_user_avatar, peer.display_name AS other_user_name
+        FROM chat_rooms cr
+        JOIN users requester ON requester.id=$2 AND requester.company_id=cr.company_id
+          AND COALESCE(requester.is_active,TRUE)=TRUE
+        LEFT JOIN LATERAL (
+          SELECT u.profile_pic,u.first_name || ' ' || u.last_name AS display_name
+          FROM users u WHERE u.id<>requester.id AND u.company_id=cr.company_id
+            AND COALESCE(u.is_active,TRUE)=TRUE
+            AND EXISTS (SELECT 1 FROM chat_room_members m WHERE m.room_id=cr.id AND m.user_id=u.id)
+          ORDER BY u.id LIMIT 1
+        ) peer ON NOT COALESCE(cr.is_group,FALSE)
+        WHERE cr.id=$1 AND cr.company_id=$3::uuid
+          AND EXISTS (SELECT 1 FROM chat_room_members m WHERE m.room_id=cr.id AND m.user_id=requester.id)`,
+      [req.params.roomId,userId,access.companyId]);
   const room=result.rows[0];
+  if (!room) return res.status(403).json({success:false,message:'Forbidden'});
   res.json({success:true,room:{...room,can_edit_photo:room.is_group&&String(room.created_by)===String(userId)}});
  }catch{res.status(500).json({success:false,message:'Could not load conversation'});}
 });

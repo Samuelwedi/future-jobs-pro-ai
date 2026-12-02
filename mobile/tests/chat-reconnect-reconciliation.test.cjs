@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { fixture, message, settle } = require('./helpers/chat-lifecycle.cjs');
+const ts = require('typescript');
+const { fixture, message, settle, ast, evaluate } = require('./helpers/chat-lifecycle.cjs');
 
 test('a successful reconnect fetches missed history without reopening the conversation', async () => {
   const f = fixture(); await f.start(); await f.join(); await f.resolveReads([message('before')]);
@@ -176,4 +177,30 @@ test('cleanup removes only its listeners, leaves its room, disconnects, and clea
 
 test('startup results after unmount create neither a socket nor a history read', async () => {
   const f = fixture(); f.cleanup(); await f.start(); assert.equal(f.sockets, 0); assert.equal(f.reads.length, 0);
+});
+
+test('native details ignore another room and publish the authorized room metadata', async () => {
+  const wrong = fixture(); await wrong.start();
+  wrong.room.resolve({ success: true, room: { id: 'different-room' } }); await settle();
+  assert.equal(wrong.c.room, null); wrong.cleanup();
+  const current = fixture(); await current.start();
+  const room = { id: 'room', other_user_name: 'Current peer', other_user_avatar: 'synthetic.jpg' };
+  current.room.resolve({ success: true, room }); await settle();
+  assert.equal(current.c.room, room); current.cleanup();
+});
+
+test('native header does not reuse stale route names or confuse group and peer photos', () => {
+  const declarations = {};
+  const visit = n => {
+    if (ts.isVariableDeclaration(n) && n.initializer && ['isSupportRoom','headerTitle','headerAvatar'].includes(n.name?.getText(ast))) declarations[n.name.getText(ast)] = n.getText(ast);
+    n.forEachChild(visit);
+  };
+  ast.forEachChild(visit);
+  const render = (roomId,room) => Array.from(evaluate(
+    `const ${declarations.isSupportRoom}; const ${declarations.headerTitle}; const ${declarations.headerAvatar}; [headerTitle,headerAvatar]`,
+    {roomId,room,roomName:'Stale route name',t:v=>v}));
+  assert.deepEqual(render('room', null), ['Chat',undefined]);
+  assert.deepEqual(render('room', {other_user_name:'Current peer',other_user_avatar:'peer.jpg',avatar_url:'wrong.jpg'}), ['Current peer','peer.jpg']);
+  assert.deepEqual(render('room', {is_group:true,name:'Group',other_user_avatar:'peer.jpg'}), ['Group',undefined]);
+  assert.deepEqual(render('support-ticket-1', null), ['Stale route name',undefined]);
 });

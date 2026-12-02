@@ -18,7 +18,7 @@ const uid = n => `00000000-0000-4000-a000-${String(n).padStart(12, '0')}`;
 const [company, other, member, sender, outsider, inactive, foreign, boss, manager, admin,
   support, legacy, ticket, attachment, missing] = Array.from({length: 15}, (_, i) => uid(i + 1));
 const supportRoom = `support-ticket-${ticket}`;
-let db, gated, isolated, inboxReads = 0, beforeInboxRead, providerCalls = 0;
+let db, gated, isolated, inboxReads = 0, beforeInboxRead, beforeDetailsRead, providerCalls = 0;
 const servers = [];
 const deniedProvider = () => { providerCalls++; throw Error('External providers are forbidden'); };
 const pool = {
@@ -28,6 +28,11 @@ const pool = {
       const mutate = beforeInboxRead;
       beforeInboxRead = undefined;
       if (mutate) await mutate();
+    }
+    if (/cr.company_id=\$3::uuid/.test(sql) && beforeDetailsRead) {
+      const mutate = beforeDetailsRead;
+      beforeDetailsRead = undefined;
+      await mutate();
     }
     const result = await db.query(sql, args);
     return {rows: result.rows, rowCount: result.rows.length || result.affectedRows || 0};
@@ -89,7 +94,7 @@ async function read(actor = member, requestedCompany = company, options) {
 }
 async function seed() {
   inboxReads = providerCalls = 0;
-  beforeInboxRead = undefined;
+  beforeInboxRead = beforeDetailsRead = undefined;
   await db.exec('TRUNCATE chat_messages, chat_attachments, chat_room_members, chat_rooms, support_tickets, users, companies CASCADE');
   for (const id of [company, other]) {
     await db.query("INSERT INTO companies(id,subscription_status,subscription_tier) VALUES($1,'active','pro')", [id]);
@@ -138,7 +143,7 @@ before(async () => {
   await db.exec(`CREATE TABLE companies(id uuid PRIMARY KEY,is_active boolean DEFAULT true,subscription_status text,
     subscription_tier text,subscription_provider text,subscription_current_period_end timestamptz,subscription_expires_at timestamptz);
     CREATE TABLE users(id uuid PRIMARY KEY,company_id uuid,role text,is_active boolean DEFAULT true,first_name text,last_name text,profile_pic text);
-    CREATE TABLE chat_rooms(id text PRIMARY KEY,company_id uuid,is_group boolean DEFAULT false,name text,created_by uuid,updated_at timestamptz DEFAULT now());
+    CREATE TABLE chat_rooms(id text PRIMARY KEY,company_id uuid,is_group boolean DEFAULT false,name text,avatar_url text,created_by uuid,updated_at timestamptz DEFAULT now());
     CREATE TABLE chat_room_members(room_id text,user_id uuid);
     CREATE TABLE chat_messages(id uuid PRIMARY KEY,company_id uuid,sender_id uuid,room_id text,message text NOT NULL,created_at timestamptz);
     CREATE TABLE support_tickets(id uuid PRIMARY KEY,company_id uuid,user_id uuid);`);
@@ -321,4 +326,53 @@ test('latest preview skips newer null or missing senders before LIMIT, matching 
   // History keeps rows from senders who subsequently move or become inactive.
   await db.query('UPDATE users SET company_id=$1,is_active=false WHERE id=$2', [other, sender]);
   assert.equal((await inbox()).data.rooms.find(r => r.id === 'private-direct').last_message, 'Readable latest');
+});
+
+test('direct details refresh name and photo together, matching the admitted inbox peer', async () => {
+  const url = '/room/private-direct/details';
+  let response = await request(url);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'private, no-store');
+  assert.equal((await response.json()).room.other_user_name, 'Synthetic Sender');
+  await db.query('UPDATE users SET first_name=$1,profile_pic=$2 WHERE id=$3',
+    ['Updated', 'https://example.invalid/updated.jpg', sender]);
+  response = await request(url);
+  const room = (await response.json()).room;
+  assert.equal(room.other_user_name, 'Updated Sender');
+  assert.equal(room.other_user_avatar, 'https://example.invalid/updated.jpg');
+  const list = await request(`/rooms/${member}`);
+  assert.equal(list.status, 200);
+  const direct = (await list.json()).rooms.find(row => row.id === 'private-direct');
+  assert.equal(room.other_user_name, direct.other_user_name);
+  assert.equal(room.other_user_avatar, direct.other_user_avatar);
+});
+
+test('group details retain their own title and photo without presenting a participant as the group', async () => {
+  await db.query("UPDATE chat_rooms SET name='Synthetic crew',avatar_url='https://example.invalid/crew.jpg' WHERE id='private-group'");
+  const result = await request('/room/private-group/details');
+  assert.equal(result.status, 200);
+  const room = (await result.json()).room;
+  assert.equal(room.name, 'Synthetic crew');
+  assert.equal(room.avatar_url, 'https://example.invalid/crew.jpg');
+  assert.equal(room.other_user_name, null);
+  assert.equal(room.other_user_avatar, null);
+});
+
+test('ordinary details recheck membership at the same snapshot as peer presentation', async () => {
+  beforeDetailsRead = () => db.query("DELETE FROM chat_room_members WHERE room_id='private-direct' AND user_id=$1", [member]);
+  const response = await request('/room/private-direct/details', member);
+  assert.equal(response.status, 403);
+  assert.equal((await response.json()).room, undefined);
+  assert.equal(beforeDetailsRead, undefined);
+});
+
+test('ordinary details do not return a peer from a different company or with an inactive account', async () => {
+  await db.query('UPDATE users SET company_id=$1 WHERE id=$2', [other,sender]);
+  await db.query('UPDATE users SET is_active=FALSE WHERE id=$1', [legacy]);
+  const result = await request('/room/private-direct/details');
+  assert.equal(result.status, 200);
+  const room = (await result.json()).room;
+  assert.equal(room.other_user_name, null);
+  assert.equal(room.other_user_avatar, null);
+  assert.equal((await request('/room/private-direct/details', outsider)).status, 403);
 });

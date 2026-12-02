@@ -63,3 +63,14 @@ test('real web malformed or infinite timestamps reject the page without changing
   assert.equal(f.c.messages.length,200);assert.ok(f.c.history.latestError);assert.equal(f.c.historyState.current.headIds.has('000200'),true);assert.equal(f.c.history.hasOlder,false);assert.equal(f.c.history.gaps,0);f.cleanup();
  }
 });
+
+test('web header uses current direct and group details rather than stale navigation state',()=>{
+ let expr;
+ const visit=n=>{if(ts.isVariableDeclaration(n)&&n.name.getText(ast)==='headerTitle')expr=n.initializer.getText(ast);ts.forEachChild(n,visit);};
+ visit(ast);assert.ok(expr);
+ const read=(room,isSupport=false)=>evaluate(expr,{room,isSupport,roomName:'Stale route name'});
+ assert.equal(read(null),'Chat');
+ assert.equal(read({other_user_name:'Current peer'}),'Current peer');
+ assert.equal(read({is_group:true,name:'Current group',other_user_name:'Ignored peer'}),'Current group');
+ assert.equal(read(null,true),'Stale route name');
+});

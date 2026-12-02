@@ -247,7 +247,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
         const roomRequestRevision = roomScopeRevision.current;
         const roomCurrent = () => socketCurrent() && roomScopeRevision.current === roomRequestRevision;
         void session.readRoom(roomCurrent).then(data => {
-          if (roomCurrent()) setRoom(data?.room || null);
+          if (roomCurrent() && data?.success === true && data.room?.id === roomId) setRoom(data.room);
         }).catch(cause => { if (roomCurrent()) views.failed(cause); });
         historyController.refresh('initial');
       } catch {
@@ -449,6 +449,12 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
     }
   };
 
+  const isSupportRoom = roomId.startsWith('support-ticket-');
+  const headerTitle = isSupportRoom ? (roomName || t('Chat'))
+    : ((room?.is_group ? room.name : room?.other_user_name) || t('Chat'));
+  const headerAvatar = isSupportRoom ? (room?.avatar_url || room?.other_user_avatar)
+    : (room?.is_group ? room.avatar_url : room?.other_user_avatar);
+
   const renderItem = ({ item }: { item: any }) => {
     const isMine = item.sender_id === user?.id;
     return (
@@ -468,8 +474,8 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
         <TouchableOpacity accessibilityRole="button" accessibilityLabel={t("Go back")} style={{ minWidth: 48, minHeight: 48, justifyContent: 'center' }} onPress={() => navigation.goBack()}>
           <MaterialIcons name="arrow-back" size={24} color="#FFF" />
         </TouchableOpacity>
-        <View style={{flex:1,marginLeft:16}}><Text style={styles.headerTitle}>{roomName || 'Chat'}</Text><Text style={{color:connected?'#55D66B':'#FFB020',fontSize:11}}>{connected?'LIVE':'RECONNECTING'}</Text></View>
-        {(room?.avatar_url||room?.other_user_avatar)?<Image source={{uri:room.avatar_url||room.other_user_avatar}} style={{width:40,height:40,borderRadius:20}}/>:null}
+        <View style={{flex:1,marginLeft:16}}><Text style={styles.headerTitle}>{headerTitle}</Text><Text style={{color:connected?'#55D66B':'#FFB020',fontSize:11}}>{connected?'LIVE':'RECONNECTING'}</Text></View>
+        {headerAvatar?<Image source={{uri:headerAvatar}} style={{width:40,height:40,borderRadius:20}}/>:null}
         {room?.can_edit_photo && <TouchableOpacity accessibilityRole="button" accessibilityLabel={t("Change group photo")} disabled={!ready || uploading || mediaUncertain} onPress={() => void chooseAttachment('photo')}><MaterialIcons name="add-a-photo" size={24} color="#67E8F9" /></TouchableOpacity>}
       </View>
       {ready && <View style={styles.appearancePanel}>
