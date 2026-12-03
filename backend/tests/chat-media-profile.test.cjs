@@ -95,12 +95,15 @@ test('private chat attachments, room photos, and effective profile rates',async(
     expectedActorId:boss,expectedCompanyId:company,membershipInstanceId:membership,
     senderIds:[boss,worker,foreign,outside,inactive].join(','),...extras,
   });
+  const readSenderCapability=async(path='/api/chat/messages/group-test?limit=2&views=1')=>(await request(path,boss)).json();
   const oldDisplay=process.env.DISPLAY_PROFILE_ENABLED,oldChat=process.env.DISPLAY_PROFILE_CHAT_ENABLED;
   try {
     delete process.env.DISPLAY_PROFILE_ENABLED;delete process.env.DISPLAY_PROFILE_CHAT_ENABLED;
     assert.equal((await request(identityUrl(),boss)).status,404);
+    assert.equal((await readSenderCapability()).senderPresentationAvailable,undefined);
     process.env.DISPLAY_PROFILE_ENABLED='true';
     assert.equal((await request(identityUrl(),boss)).status,404);
+    assert.equal((await readSenderCapability()).senderPresentationAvailable,undefined);
     process.env.DISPLAY_PROFILE_CHAT_ENABLED='true';
     assert.equal((await request(identityUrl(),boss)).status,503,'enabled endpoint cannot pretend missing migration works');
     await db.exec(require('fs').readFileSync(require('path').join(__dirname,'../migrations/20261202_display_identity.sql'),'utf8'));
@@ -108,6 +111,10 @@ test('private chat attachments, room photos, and effective profile rates',async(
     await query("UPDATE users SET profile_pic='https://example.invalid/current.jpg' WHERE id=$1",[worker]);
     await query("INSERT INTO chat_room_members(room_id,user_id) VALUES('group-test',$1)",[foreign]);
     const response=await request(identityUrl(),boss);assert.equal(response.status,200);
+    const capability=await readSenderCapability();
+    assert.equal(capability.senderPresentationAvailable,true);
+    assert.equal(capability.viewContext.membershipInstanceId,membership);
+    assert.equal((await readSenderCapability('/api/chat/messages/group-test?limit=2')).senderPresentationAvailable,undefined);
     await query("DELETE FROM chat_room_members WHERE room_id='group-test' AND user_id=$1",[foreign]);
     assert.equal(response.headers.get('cache-control'),'private, no-store');
     assert.deepEqual(await response.json(),{success:true,scope:{actorId:boss,companyId:company,roomId:'group-test',membershipInstanceId:membership},

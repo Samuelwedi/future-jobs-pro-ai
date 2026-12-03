@@ -38,6 +38,7 @@ function fixture() {
     mounted: { current: true }, sessionRef: { current: null }, socketRef: { current: null },
     flatListRef: { current: { scrollToEnd: () => events.push(['scroll']) } },
     historyRef: { current: null }, nearBottom: { current: true }, scrollAfterLayout: { current: false }, createChatHistory,
+    senderPresentation: { accept() {} }, senderPresentationScope: () => null,
     auth: true, scope: true, sessionCurrent: true, t: value => value, WS_URL: 'https://example.test',
     messages: [], error: '', connected: false, ready: false, room: null };
   c.isCurrent = () => c.mounted.current && c.auth && c.scope;

@@ -166,7 +166,8 @@ export async function readChatHistory(identity: HistoryIdentity, options: Histor
   return { success: true, messages, ...(includeViews ? { viewContext: {
     actorId: identity.userId, companyId: state.__view_company,
     roomId: identity.roomId, membershipInstanceId: state.__view_membership,
-  } } : {}), ...(options.paginated ? {
+  }, ...(process.env.DISPLAY_PROFILE_ENABLED === 'true' && process.env.DISPLAY_PROFILE_CHAT_ENABLED === 'true'
+    ? { senderPresentationAvailable: true } : {}) } : {}), ...(options.paginated ? {
     hasMore, nextCursor: hasMore ? encodeCursor(messages[0].id) : null,
   } : {}) };
 }

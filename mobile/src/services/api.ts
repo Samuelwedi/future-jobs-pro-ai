@@ -585,6 +585,15 @@ class ApiService {
         const query = page ? `?limit=${page.limit ?? 200}${page.before ? `&before=${encodeURIComponent(page.before)}` : ''}${page.views ? '&views=1' : ''}` : '';
         return read(`/chat/messages/${encodeURIComponent(roomId)}${query}`, requestCurrent);
       },
+      readSenderPresentations: (context: ViewContext, ids: readonly string[], requestCurrent: () => boolean) => {
+        if (context.actorId !== owner.id || context.companyId !== owner.companyId || context.roomId !== roomId
+          || roomId.startsWith('support-ticket-') || !ids.length || ids.length > 100) {
+          throw evidenceError('CHAT_PRESENTATION_PAUSED', 'Invalid sender presentation request.');
+        }
+        const params = `expectedActorId=${encodeURIComponent(owner.id)}&expectedCompanyId=${encodeURIComponent(owner.companyId)}`
+          + `&membershipInstanceId=${encodeURIComponent(context.membershipInstanceId)}&senderIds=${encodeURIComponent(ids.join(','))}`;
+        return read(`/chat/room/${encodeURIComponent(roomId)}/sender-presentations?${params}`, requestCurrent);
+      },
       acknowledgeViews: (context: ViewContext, messages: ViewedMessage[], visible: () => boolean) => {
         if (context.actorId !== owner.id || context.companyId !== owner.companyId || context.roomId !== roomId
           || !messages.length || messages.length > 100 || roomId.startsWith('support-ticket-')) throw evidenceError('CHAT_VIEW_PAUSED', 'Invalid private view scope.');

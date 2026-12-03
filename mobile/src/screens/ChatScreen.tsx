@@ -2,7 +2,7 @@ import { useLang } from '../context/LanguageContext';
 import { chatPalettes, readChatAppearance, saveChatAppearance, type ChatAppearance } from '../services/chatAppearance';
 import MediaAttachment from '../components/MediaAttachment';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import {
   View, Text, StyleSheet, FlatList, TextInput, TouchableOpacity, KeyboardAvoidingView, Keyboard, Platform, Image, ActivityIndicator, ScrollView, AppState,
 } from 'react-native';
@@ -13,6 +13,8 @@ import { API_URL, api } from '../services/api';
 import { createChatHistory, emptyHistoryView, HistoryGeneration } from '../utils/chatHistory';
 import { chatTextOutbox } from '../services/chatTextOutbox';
 import { createChatTextIntent, ChatTextIntent, ChatTextRecord, ChatTextSnapshot, validChatTextReceipt } from '../services/chatTextOutboxStore';
+import { useChatSenderPresentation } from '../hooks/useChatSenderPresentation';
+import { senderPresentationScope } from '../utils/chatSenderPresentation';
 import { useChatViews } from '../hooks/useChatViews';
 import { MaterialIcons } from '@expo/vector-icons';
 
@@ -149,10 +151,11 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
   const scrollAfterLayout = useRef(false);
   const historyRef = useRef<ReturnType<typeof createChatHistory> | null>(null);
   const [history, setHistory] = useState(emptyHistoryView);
+  const senderPresentation = useChatSenderPresentation(messages, user.id, isCurrent, () => sessionRef.current);
   const views = useChatViews({ owner: user, roomId, current: () => isCurrent() && !denied.current,
     session: () => sessionRef.current, rows: messages,
     denied: () => {
-      denied.current = true; setMessages([]); setRoom(null); setOutbox({ records: [], problems: [] });
+      denied.current = true; senderPresentation.accept(null); setMessages([]); setRoom(null); setOutbox({ records: [], problems: [] });
       setReady(false); historyRef.current?.dispose(); socketRef.current?.disconnect();
       setError(t('Conversation access is no longer available. Return to conversations to check access.'));
     },
@@ -161,6 +164,12 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
       historyRef.current?.refresh('initial', true);
     },
   });
+
+  const listPresentation = useMemo(() => ({ appearance, senderRows: senderPresentation.rows }), [appearance, senderPresentation.rows]);
+  const onViewableItemsChanged = useRef((event: Parameters<ReturnType<typeof useChatViews>['onViewableItemsChanged']>[0]) => {
+    views.onViewableItemsChanged(event);
+    senderPresentation.viewable(event.viewableItems);
+  }).current;
 
   useEffect(() => {
     const show = Keyboard.addListener('keyboardDidShow', () => {
@@ -232,6 +241,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
           read: (page, requestCurrent) => session.readMessages({ ...page, views: !roomId.startsWith('support-ticket-') }, requestCurrent),
           accepted: data => {
             const changed = views.history(data) === true;
+            senderPresentation.accept(senderPresentationScope(data, user, roomId));
             if (changed) {
               roomScopeRevision.current++;
               visit++; shownKind = 'unknown';
@@ -512,10 +522,14 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
 
   const renderItem = ({ item }: { item: any }) => {
     const isMine = item.sender_id === user?.id;
+    // Canonical presentation is separate from history/socket message fields.
+    const currentSender = senderPresentation.rows.get(item.sender_id);
+    const avatar = currentSender ? currentSender.avatarUrl : item.sender_avatar;
+    const name = currentSender ? currentSender.displayName : (item.sender_name || `${item.first_name || ''} ${item.last_name || ''}`.trim());
     return (
       <View collapsable={false} ref={view => views.rowRef(item.id, view)} style={[styles.bubble, isMine ? styles.myBubble : styles.otherBubble, {backgroundColor: isMine ? palette.outgoing : palette.incoming}]}>
-        {!isMine && item.sender_avatar && <Image source={{uri:item.sender_avatar}} style={{width:28,height:28,borderRadius:14,marginBottom:5}} />}
-        {!isMine && <Text style={[styles.sender, {color: palette.accent}]}>{item.sender_name || `${item.first_name || ''} ${item.last_name || ''}`.trim() || t("Team member")}</Text>}
+        {!isMine && avatar && <Image source={{uri:avatar}} style={{width:28,height:28,borderRadius:14,marginBottom:5}} />}
+        {!isMine && <Text style={[styles.sender, {color: palette.accent}]}>{name || t("Team member")}</Text>}
         {item.message?<Text style={styles.message}>{item.message}</Text>:null}
         {item.attachment_id && <MediaAttachment sessionCurrent={isCurrent} onViewerVisibilityChange={visible => views.covered(visible, item.id)} path={`/chat/attachments/${item.attachment_id}/content`} name={item.attachment_name || 'attachment'} mime={item.attachment_type || 'application/octet-stream'}/>}
         <Text style={styles.time}>{item.created_at === null ? t('Time unavailable') : new Date(item.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</Text>
@@ -611,10 +625,10 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
         </>}
       </View>
       <View ref={views.viewport} collapsable={false} style={{ flex: 1, overflow: 'hidden' }} onLayout={views.layout}>
-      <FlatList ref={flatListRef} data={messages} extraData={appearance} renderItem={renderItem} keyExtractor={item => item.id}
+      <FlatList ref={flatListRef} data={messages} extraData={listPresentation} renderItem={renderItem} keyExtractor={item => item.id}
         contentContainerStyle={styles.listContent} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
         maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
-        viewabilityConfig={views.viewabilityConfig} onViewableItemsChanged={views.onViewableItemsChanged}
+        viewabilityConfig={views.viewabilityConfig} onViewableItemsChanged={onViewableItemsChanged}
         scrollEventThrottle={16}
         onScroll={({ nativeEvent }) => {
           views.scroll();
