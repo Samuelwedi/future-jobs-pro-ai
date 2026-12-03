@@ -95,10 +95,24 @@ test('private chat attachments, room photos, and effective profile rates',async(
     expectedActorId:boss,expectedCompanyId:company,membershipInstanceId:membership,
     senderIds:[boss,worker,foreign,outside,inactive].join(','),...extras,
   });
+  await query("INSERT INTO chat_rooms(id,company_id,is_group,name,created_by) VALUES('empty-direct',$1,false,'Legacy stored label',$2)",[company,boss]);
+  for(const u of [boss,worker,foreign]) await query("INSERT INTO chat_room_members(room_id,user_id) VALUES('empty-direct',$1)",[u]);
+  const roomPresentations=async()=>{
+    const read=await request('/api/chat/rooms/'+boss,boss);assert.equal(read.status,200);
+    assert.equal(read.headers.get('cache-control'),'private, no-store');
+    const rows=(await read.json()).rooms, row=rows.find(room=>room.id==='empty-direct');
+    const title=await request('/api/chat/room/empty-direct/details',boss);assert.equal(title.status,200);
+    const current=(await title.json()).room;
+    assert.equal(row.last_message,null);assert.equal(current.is_group,false);
+    assert.equal(row.other_user_name,current.other_user_name);assert.equal(row.other_user_avatar,current.other_user_avatar);
+    assert.equal(rows.find(room=>room.id==='group-test').name,'Crew');
+    return [current.other_user_name,current.other_user_avatar];
+  };
   const readSenderCapability=async(path='/api/chat/messages/group-test?limit=2&views=1')=>(await request(path,boss)).json();
   const oldDisplay=process.env.DISPLAY_PROFILE_ENABLED,oldChat=process.env.DISPLAY_PROFILE_CHAT_ENABLED;
   try {
     delete process.env.DISPLAY_PROFILE_ENABLED;delete process.env.DISPLAY_PROFILE_CHAT_ENABLED;
+    assert.deepEqual(await roomPresentations(),['Test User','https://example.invalid/avatar.jpg']);
     assert.equal((await request(identityUrl(),boss)).status,404);
     assert.equal((await readSenderCapability()).senderPresentationAvailable,undefined);
     process.env.DISPLAY_PROFILE_ENABLED='true';
@@ -106,10 +120,19 @@ test('private chat attachments, room photos, and effective profile rates',async(
     assert.equal((await readSenderCapability()).senderPresentationAvailable,undefined);
     process.env.DISPLAY_PROFILE_CHAT_ENABLED='true';
     assert.equal((await request(identityUrl(),boss)).status,503,'enabled endpoint cannot pretend missing migration works');
+    assert.deepEqual(await roomPresentations(),['Test User','https://example.invalid/avatar.jpg']);
     await db.exec(require('fs').readFileSync(require('path').join(__dirname,'../migrations/20261202_display_identity.sql'),'utf8'));
     await query("INSERT INTO user_display_profiles VALUES($1,$2,'Current name',gen_random_uuid())",[worker,company]);
     await query("UPDATE users SET profile_pic='https://example.invalid/current.jpg' WHERE id=$1",[worker]);
     await query("INSERT INTO chat_room_members(room_id,user_id) VALUES('group-test',$1)",[foreign]);
+    await query("INSERT INTO user_display_profiles VALUES($1,$2,'Wrong company',gen_random_uuid())",[worker,other]);
+    assert.deepEqual(await roomPresentations(),['Current name','https://example.invalid/current.jpg']);
+    assert.equal((await request('/api/chat/room/empty-direct/details',outside)).status,403);
+    assert.equal((await request('/api/chat/room/empty-direct/details',foreign)).status,403);
+    assert.equal((await (await request('/api/users/me',worker)).json()).user.first_name,'Test');
+    delete process.env.DISPLAY_PROFILE_CHAT_ENABLED;
+    assert.deepEqual(await roomPresentations(),['Test User','https://example.invalid/current.jpg']);
+    process.env.DISPLAY_PROFILE_CHAT_ENABLED='true';
     const response=await request(identityUrl(),boss);assert.equal(response.status,200);
     const capability=await readSenderCapability();
     assert.equal(capability.senderPresentationAvailable,true);
@@ -122,6 +145,7 @@ test('private chat attachments, room photos, and effective profile rates',async(
         {senderId:worker,displayName:'Current name',avatarUrl:'https://example.invalid/current.jpg'}]});
     await query("UPDATE user_display_profiles SET display_name=NULL WHERE user_id=$1 AND company_id=$2",[worker,company]);
     await query("UPDATE users SET profile_pic=NULL WHERE id=$1",[worker]);
+    assert.deepEqual(await roomPresentations(),['Test User',null]);
     const cleared=await (await request(identityUrl(),boss)).json();
     assert.deepEqual(cleared.presentations.at(-1),{senderId:worker,displayName:'Test User',avatarUrl:null});
     assert.equal((await request(identityUrl(),worker)).status,403);

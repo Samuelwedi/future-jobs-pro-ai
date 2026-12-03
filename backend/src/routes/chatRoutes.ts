@@ -205,7 +205,27 @@ router.get('/room/:roomId', roomHistory);
 router.get('/messages/:roomId', roomHistory);
 
 // ─── GET /api/chat/rooms/:userId ───────────────────────────────────
+const chatDisplayPreview = () => process.env.DISPLAY_PROFILE_ENABLED === 'true' && process.env.DISPLAY_PROFILE_CHAT_ENABLED === 'true';
+
+// Only the optional alias table may fall back. Keep ordinary conversations
+// available during a mixed-schema deployment without masking other SQL errors.
+async function readChatPeers(sql: (name: string, aliasJoin: string) => string, args: unknown[]) {
+  const legacy = "u.first_name || ' ' || u.last_name";
+  if (chatDisplayPreview()) {
+    const aliasName = "COALESCE(dp.display_name, NULLIF(TRIM(COALESCE(u.first_name,'') || ' ' || COALESCE(u.last_name,'')),''))";
+    const directName = `CASE WHEN COALESCE(cr.is_group,FALSE) THEN ${legacy} ELSE ${aliasName} END`;
+    try {
+      return await pool.query(sql(directName, `LEFT JOIN user_display_profiles dp ON NOT COALESCE(cr.is_group,FALSE)
+        AND dp.user_id=u.id AND dp.company_id=u.company_id`), args);
+    } catch (error: any) {
+      if (error?.code !== '42P01' || !String(error.message).includes('user_display_profiles')) throw error;
+    }
+  }
+  return pool.query(sql(legacy, ''), args);
+}
+
 router.get('/rooms/:userId', async (req: Request, res: Response) => {
+  res.set('Cache-Control','private, no-store');
   try {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer '))
@@ -224,7 +244,7 @@ router.get('/rooms/:userId', async (req: Request, res: Response) => {
 
     // Recheck current authorization in this statement, not JWT tenant/role claims or
     // the earlier lookup. EXISTS also avoids duplicate rooms from legacy memberships.
-    const result = await pool.query(`
+    const result = await readChatPeers((peerName, aliasJoin) => `
       SELECT cr.id, cr.name, COALESCE(cr.is_group,FALSE) AS is_group, cr.avatar_url,
         peer.profile_pic AS other_user_avatar,
         COALESCE(peer.display_name, 'Chat') AS other_user_name,
@@ -234,8 +254,8 @@ router.get('/rooms/:userId', async (req: Request, res: Response) => {
         AND requester.company_id = cr.company_id
         AND COALESCE(requester.is_active,TRUE)=TRUE
       LEFT JOIN LATERAL (
-        SELECT u.profile_pic, u.first_name || ' ' || u.last_name AS display_name
-        FROM users u
+        SELECT u.profile_pic, ${peerName} AS display_name
+        FROM users u ${aliasJoin}
         WHERE u.id <> $1 AND u.company_id = cr.company_id
           AND COALESCE(u.is_active,TRUE)=TRUE
           AND EXISTS (SELECT 1 FROM chat_room_members m WHERE m.room_id=cr.id AND m.user_id=u.id)
@@ -421,7 +441,7 @@ const presentationUuid = (value: unknown): value is string =>
   typeof value === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(value);
 router.get('/room/:roomId/sender-presentations', async (req, res) => {
   res.set('Cache-Control','private, no-store');
-  if (process.env.DISPLAY_PROFILE_ENABLED !== 'true' || process.env.DISPLAY_PROFILE_CHAT_ENABLED !== 'true') {
+  if (!chatDisplayPreview()) {
     return res.status(404).json({success:false,code:'CHAT_PRESENTATION_DISABLED'});
   }
   const roomId = String(req.params.roomId);
@@ -473,14 +493,14 @@ router.get('/room/:roomId/details', async (req, res) => {
         (SELECT u.profile_pic FROM chat_room_members m JOIN users u ON u.id=m.user_id
          WHERE m.room_id=chat_rooms.id AND u.id<>$2 LIMIT 1) AS other_user_avatar
         FROM chat_rooms WHERE id=$1`,[req.params.roomId,userId])
-    : await pool.query(`SELECT cr.id,cr.name,COALESCE(cr.is_group,FALSE) AS is_group,cr.avatar_url,cr.created_by,
+    : await readChatPeers((peerName, aliasJoin) => `SELECT cr.id,cr.name,COALESCE(cr.is_group,FALSE) AS is_group,cr.avatar_url,cr.created_by,
         peer.profile_pic AS other_user_avatar, peer.display_name AS other_user_name
         FROM chat_rooms cr
         JOIN users requester ON requester.id=$2 AND requester.company_id=cr.company_id
           AND COALESCE(requester.is_active,TRUE)=TRUE
         LEFT JOIN LATERAL (
-          SELECT u.profile_pic,u.first_name || ' ' || u.last_name AS display_name
-          FROM users u WHERE u.id<>requester.id AND u.company_id=cr.company_id
+          SELECT u.profile_pic,${peerName} AS display_name
+          FROM users u ${aliasJoin} WHERE u.id<>requester.id AND u.company_id=cr.company_id
             AND COALESCE(u.is_active,TRUE)=TRUE
             AND EXISTS (SELECT 1 FROM chat_room_members m WHERE m.room_id=cr.id AND m.user_id=u.id)
           ORDER BY u.id LIMIT 1
