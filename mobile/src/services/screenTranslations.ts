@@ -1,5 +1,22 @@
 // English source copy is the key; route names and user content are never translated.
 export const screenCopy: Record<string, [string, string]> = {
+  "Display name": ["Nombre visible", "Nom affiché"],
+  "Use a different name in supported areas such as chat. Your payroll and account names stay the same.": ["Usa un nombre distinto en áreas compatibles, como el chat. Tu nombre de cuenta y de nómina no cambia.", "Utilisez un autre nom dans les sections compatibles, comme la messagerie. Vos noms de compte et de paie restent inchangés."],
+  "Current display name: {name}": ["Nombre visible actual: {name}", "Nom affiché actuel : {name}"],
+  "Using your profile name.": ["Se usa tu nombre de perfil.", "Votre nom de profil est utilisé."],
+  "Enter a display name": ["Introduce un nombre visible", "Saisissez un nom affiché"],
+  "Enter a display name of 1 to 60 characters.": ["Introduce un nombre visible de 1 a 60 caracteres.", "Saisissez un nom affiché de 1 à 60 caractères."],
+  "Check current name": ["Comprobar nombre actual", "Vérifier le nom actuel"],
+  "Save display name": ["Guardar nombre visible", "Enregistrer le nom affiché"],
+  "Use profile name": ["Usar nombre de perfil", "Utiliser le nom de profil"],
+  "Display name saved.": ["Nombre visible guardado.", "Nom affiché enregistré."],
+  "Connect to the internet to save. Nothing was queued.": ["Conéctate a Internet para guardar. No se puso nada en cola.", "Connectez-vous à Internet pour enregistrer. Rien n’a été mis en attente."],
+  "This display name is not valid. Edit it and try again.": ["Este nombre visible no es válido. Edítalo y vuelve a intentarlo.", "Ce nom affiché n’est pas valide. Modifiez-le et réessayez."],
+  "Your display name changed elsewhere. Check the current name before saving again.": ["Tu nombre visible cambió en otro lugar. Comprueba el nombre actual antes de volver a guardar.", "Votre nom affiché a changé ailleurs. Vérifiez le nom actuel avant d’enregistrer à nouveau."],
+  "Save not confirmed. Check the current name before trying again.": ["No se confirmó el guardado. Comprueba el nombre actual antes de intentarlo de nuevo.", "L’enregistrement n’a pas été confirmé. Vérifiez le nom actuel avant de réessayer."],
+  "Could not check the current name. Nothing was sent again.": ["No se pudo comprobar el nombre actual. No se volvió a enviar nada.", "Impossible de vérifier le nom actuel. Rien n’a été renvoyé."],
+  "The current display name matches your change.": ["El nombre visible actual coincide con tu cambio.", "Le nom affiché actuel correspond à votre modification."],
+  "Current name checked. Your draft is still here.": ["Nombre actual comprobado. Tu borrador sigue aquí.", "Nom actuel vérifié. Votre brouillon est toujours là."],
   // Project hub: tab labels, date ranges, report summary and read-only access.
   "Files": ["Archivos", "Fichiers"],
   "Hours": ["Horas", "Heures"],

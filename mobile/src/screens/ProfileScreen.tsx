@@ -1,3 +1,4 @@
+import DisplayNameProfile from '../components/DisplayNameProfile';
 import OfflineSyncPanel from '../components/OfflineSyncPanel';
 import { AdaptiveModal as Modal } from '../components/AdaptiveModal';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
@@ -190,7 +191,7 @@ export default function ProfileScreen() {
   };
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+    <ScrollView style={styles.container} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
       <TouchableOpacity style={styles.backBtn} onPress={() => navigation.goBack()}>
         <MaterialIcons name="arrow-back" size={24} color="#FFF" />
       </TouchableOpacity>
@@ -227,6 +228,8 @@ export default function ProfileScreen() {
         </TouchableOpacity>
       </View>
 
+      {user?.id && user.companyId && <DisplayNameProfile key={owner} ownerId={user.id}
+        companyId={user.companyId} isLogoutPending={isLogoutPending} />}
       <View style={styles.actionBtn}><View style={{flex:1}}><Text style={styles.userName}>{t("My pay rate")}</Text><Text style={{color:'#00D4FF',fontSize:20,marginTop:8}}>{compensation===null ? (profileError?t('Unavailable'):t('Loading...')) : compensation?.current_rate == null ? t("Not set - contact your manager") : `$${Number(compensation.current_rate).toFixed(2)}/hr`}</Text>{compensation?.rate_effective_date && <Text style={styles.userEmail}>{t("Effective")} {String(compensation.rate_effective_date).slice(0,10)}</Text>}<Text style={styles.userEmail}>{t("Payroll uses the rate effective on each work date.")}</Text>{compensation?.scheduled_rates?.map((r:any,i:number)=><Text key={i} style={styles.userEmail}>{t('Scheduled: {rate}/hr from {date}',{rate:'$'+Number(r.hourly_rate).toFixed(2),date:String(r.effective_date).slice(0,10)})}</Text>)}{profileError?<Text style={{color:'#FF718B'}}>{profileError}</Text>:null}</View></View>
       <Text style={styles.sectionTitle}>{t('language')}</Text>
       <View style={styles.languageRow}>

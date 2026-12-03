@@ -1,3 +1,4 @@
+import type { DisplayChange } from './displayProfile';
 import type { EvidenceProgress } from '../utils/evidenceProgress';
 // ============================================
 // MOBILE API SERVICE (with DELETE support & 401 handling)
@@ -935,6 +936,25 @@ class ApiService {
       expectedBeforeDispatch:verifyOwner, fenceUnauthorizedToCurrent:true,
     };
     return {verifyOwner,config};
+  }
+
+  async sendOwnDisplayProfile(session: AttachmentSession, current: () => boolean, change?: DisplayChange) {
+    const {verifyOwner,config} = this.profileSession(session,current);
+    await verifyOwner();
+    if (change && !await checkOnlineStatus()) {
+      throw evidenceError('DISPLAY_PROFILE_OFFLINE','Connect to save your display name.');
+    }
+    await verifyOwner();
+    const path = '/users/me/display-profile';
+    const scope = { expectedActorId: session.ownerId, expectedCompanyId: session.companyId };
+    const requestConfig: EvidenceConfig = { ...config, timeout: 15000, headers: { 'Cache-Control': 'no-store' },
+      // Handle expected failures locally and never enqueue a profile write.
+      validateStatus: status => status >= 200 && status < 600 };
+    const response = change
+      ? await this.client.put(path, { ...scope, displayName: change.displayName, expectedRevision: change.expectedRevision }, requestConfig)
+      : await this.client.get(`${path}?expectedActorId=${encodeURIComponent(scope.expectedActorId)}&expectedCompanyId=${encodeURIComponent(scope.expectedCompanyId)}`, requestConfig);
+    await verifyOwner();
+    return { status: response.status, data: response.data };
   }
 
   async readOwnProfile<T>(session: AttachmentSession, current: () => boolean): Promise<T> {

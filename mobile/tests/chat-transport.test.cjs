@@ -3,7 +3,7 @@ const owner={id:'owner',companyId:'company',role:'employee'};
 function deferred(){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};}
 function setup(){let requestInterceptor,responseFailure,read=async key=>key==='userData'?JSON.stringify(owner):'token',online=async()=>true,response=async()=>({data:{success:true,message:{id:'msg'}}}),beforeSend=async()=>{},remove=async()=>{};const sent=[],queued=[];
  const client={interceptors:{request:{use:fn=>requestInterceptor=fn},response:{use:(_ok,fail)=>responseFailure=fail}}};
- for(const verb of ['get','post'])client[verb]=async(url,...args)=>{const [data,config]=verb==='post'?args:[undefined,args[0]];await beforeSend();const request={...config,headers:{...config?.headers}};await requestInterceptor(request);sent.push({url,data,config:request});try{return await response();}catch(e){e.config=request;return responseFailure(e);}};
+ for(const verb of ['get','post','put'])client[verb]=async(url,...args)=>{const [data,config]=verb!=='get'?args:[undefined,args[0]];await beforeSend();const request={...config,headers:{...config?.headers}};await requestInterceptor(request);sent.push({url,data,config:request});try{return await response();}catch(e){e.config=request;return responseFailure(e);}};
  const context={exports:{},__DEV__:false,process:{env:{}},console:{warn:()=>{},error:()=>{}},FormData:class {parts=[];append(...part){this.parts.push(part);}},require:name=>{
  if(name==='axios')return {default:{create:()=>client}};
  if(name==='expo-secure-store')return {getItemAsync:(...args)=>read(...args),deleteItemAsync:()=>remove(),setItemAsync:async()=>{}};
@@ -272,4 +272,19 @@ test('only ordinary chat attachments send display filename as a raw UTF-8 text f
   assert.equal(f.sent[0].data.parts.length,2);
   assert.equal(f.sent[1].data.parts.length,1);
   assert.equal(f.sent[1].data.parts[0][0],'photo');
+});
+
+test('native display profile transport fences the original owner and never queues writes',async()=>{
+  const f=setup(), room=await f.api.captureAttachmentSession(owner.id,owner.companyId);
+  f.response=async()=>({status:200,data:{success:true,profile:{displayName:'Alias',revision:'rev'}}});
+  const read=await f.api.sendOwnDisplayProfile(room,()=>true);
+  assert.equal(read.status,200);assert.match(f.sent[0].url,/users\/me\/display-profile\?expectedActorId=owner&expectedCompanyId=company/);
+  await f.api.sendOwnDisplayProfile(room,()=>true,{displayName:null,expectedRevision:'rev'});
+  assert.deepEqual(JSON.parse(JSON.stringify(f.sent[1].data)),{expectedActorId:'owner',expectedCompanyId:'company',displayName:null,expectedRevision:'rev'});
+  assert.equal(f.sent[1].config.expectedAuthToken,'token');assert.equal(f.sent[1].config.headers['Cache-Control'],'no-store');
+  f.online=async()=>false;
+  await assert.rejects(f.api.sendOwnDisplayProfile(room,()=>true,{displayName:'No',expectedRevision:null}),{code:'DISPLAY_PROFILE_OFFLINE'});
+  f.online=async()=>true;let view=true;
+  f.beforeSend=async()=>{view=false;};await assert.rejects(f.api.sendOwnDisplayProfile(room,()=>view,{displayName:'No',expectedRevision:null}));
+  assert.equal(f.sent.length,2);assert.equal(f.queued.length,0);
 });
