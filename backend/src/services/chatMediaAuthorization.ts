@@ -26,7 +26,7 @@ function tokenCurrent(identity:ChatMediaIdentity) {
 // This is the HTTP /api/chat policy, including its subscription gate for support
 // ticket rooms. Do not substitute the intentionally different socket exceptions.
 export async function authorizeChatMedia(client:PoolClient, identity:ChatMediaIdentity, roomId:string,
-  expected?:ChatMediaScope, photo=false):Promise<{scope:ChatMediaScope; recheck:()=>void}> {
+  expected?:ChatMediaScope, photo=false, roomLock: 'write'|'read' = 'write'):Promise<{scope:ChatMediaScope; recheck:()=>void}> {
   tokenCurrent(identity);
   const actor=(await client.query(`SELECT u.id,u.company_id,u.role,
     COALESCE((to_jsonb(u)->>'must_change_password')::boolean,FALSE) AS password_required,
@@ -69,7 +69,8 @@ export async function authorizeChatMedia(client:PoolClient, identity:ChatMediaId
   } else {
     // Matches text writers: actor/company, sponsor, room UPDATE, member SHARE.
     // Taking SHARE then upgrading the room would deadlock concurrent sends.
-    const room=(await client.query('SELECT company_id,is_group,created_by FROM chat_rooms WHERE id=$1 FOR UPDATE',[roomId])).rows[0];
+    // Pure presentation reads never upgrade the room lock or mutate the room.
+    const room=(await client.query(`SELECT company_id,is_group,created_by FROM chat_rooms WHERE id=$1 FOR ${roomLock === 'read' ? 'SHARE' : 'UPDATE'}`,[roomId])).rows[0];
     if(!room || String(room.company_id)!==actorCompanyId || (photo && (!room.is_group || String(room.created_by)!==identity.actorId))) denied();
     targetCompanyId=String(room.company_id);
     const member=(await client.query('SELECT membership_instance_id FROM chat_room_members WHERE room_id=$1 AND user_id=$2 FOR SHARE',[roomId,identity.actorId])).rows[0];
@@ -84,14 +85,14 @@ export async function authorizeChatMedia(client:PoolClient, identity:ChatMediaId
 // Both pre-provider capture and post-provider read validation use a short read
 // transaction. All locks/connections are released before provider work or piping.
 export async function readChatMediaPolicy<T>(identity:ChatMediaIdentity,roomId:string,expected:ChatMediaScope|undefined,
-  work:(client:PoolClient,policy:Awaited<ReturnType<typeof authorizeChatMedia>>)=>Promise<T>,photo=false):Promise<T> {
+  work:(client:PoolClient,policy:Awaited<ReturnType<typeof authorizeChatMedia>>)=>Promise<T>,photo=false,roomLock: 'write'|'read' = 'write'):Promise<T> {
   const client=await pool.connect();let discard=false;
   let value:T;let recheck:()=>void;
   try {
     await client.query('BEGIN');
     await client.query("SET LOCAL lock_timeout='5s'");
     await client.query("SET LOCAL statement_timeout='15s'");
-    const policy=await authorizeChatMedia(client,identity,roomId,expected,photo);
+    const policy=await authorizeChatMedia(client,identity,roomId,expected,photo,roomLock);
     value=await work(client,policy);policy.recheck();recheck=policy.recheck;
   } finally {
     try{await client.query('ROLLBACK');}catch{discard=true;}

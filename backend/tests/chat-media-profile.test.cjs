@@ -89,6 +89,47 @@ test('private chat attachments, room photos, and effective profile rates',async(
   assert.equal((await uploadNative('unapproved.exe',['friendly.pdf'])).status,400);
   const detail=(await (await request('/api/chat/room/group-test/details',boss)).json()).room;assert.equal(detail.can_edit_photo,true);
   assert.equal((await (await request('/api/chat/room/group-test/details',worker)).json()).room.can_edit_photo,false);
+  // The current sender projection is independent of message age and media.
+  const membership=(await query("SELECT membership_instance_id FROM chat_room_members WHERE room_id='group-test' AND user_id=$1",[boss])).rows[0].membership_instance_id;
+  const identityUrl=(extras={})=>'/api/chat/room/group-test/sender-presentations?'+new URLSearchParams({
+    expectedActorId:boss,expectedCompanyId:company,membershipInstanceId:membership,
+    senderIds:[boss,worker,foreign,outside,inactive].join(','),...extras,
+  });
+  const oldDisplay=process.env.DISPLAY_PROFILE_ENABLED,oldChat=process.env.DISPLAY_PROFILE_CHAT_ENABLED;
+  try {
+    delete process.env.DISPLAY_PROFILE_ENABLED;delete process.env.DISPLAY_PROFILE_CHAT_ENABLED;
+    assert.equal((await request(identityUrl(),boss)).status,404);
+    process.env.DISPLAY_PROFILE_ENABLED='true';
+    assert.equal((await request(identityUrl(),boss)).status,404);
+    process.env.DISPLAY_PROFILE_CHAT_ENABLED='true';
+    assert.equal((await request(identityUrl(),boss)).status,503,'enabled endpoint cannot pretend missing migration works');
+    await db.exec(require('fs').readFileSync(require('path').join(__dirname,'../migrations/20261202_display_identity.sql'),'utf8'));
+    await query("INSERT INTO user_display_profiles VALUES($1,$2,'Current name',gen_random_uuid())",[worker,company]);
+    await query("UPDATE users SET profile_pic='https://example.invalid/current.jpg' WHERE id=$1",[worker]);
+    await query("INSERT INTO chat_room_members(room_id,user_id) VALUES('group-test',$1)",[foreign]);
+    const response=await request(identityUrl(),boss);assert.equal(response.status,200);
+    await query("DELETE FROM chat_room_members WHERE room_id='group-test' AND user_id=$1",[foreign]);
+    assert.equal(response.headers.get('cache-control'),'private, no-store');
+    assert.deepEqual(await response.json(),{success:true,scope:{actorId:boss,companyId:company,roomId:'group-test',membershipInstanceId:membership},
+      presentations:[{senderId:boss,displayName:'Test User',avatarUrl:'https://example.invalid/avatar.jpg'},
+        {senderId:worker,displayName:'Current name',avatarUrl:'https://example.invalid/current.jpg'}]});
+    await query("UPDATE user_display_profiles SET display_name=NULL WHERE user_id=$1 AND company_id=$2",[worker,company]);
+    await query("UPDATE users SET profile_pic=NULL WHERE id=$1",[worker]);
+    const cleared=await (await request(identityUrl(),boss)).json();
+    assert.deepEqual(cleared.presentations.at(-1),{senderId:worker,displayName:'Test User',avatarUrl:null});
+    assert.equal((await request(identityUrl(),worker)).status,403);
+    assert.equal((await request(identityUrl({membershipInstanceId:foreign}),boss)).status,403);
+    assert.equal((await request(identityUrl({expectedCompanyId:other}),boss)).status,403);
+    assert.equal((await request(identityUrl({senderIds:worker+','+worker}),boss)).status,400);
+    assert.equal((await request(identityUrl({senderIds:'x'.repeat(3700)}),boss)).status,400);
+    assert.equal((await request(identityUrl().replace('group-test','support-ticket-test'),boss)).status,404);
+    await query("DELETE FROM chat_room_members WHERE room_id='group-test' AND user_id=$1",[boss]);
+    await query("INSERT INTO chat_room_members(room_id,user_id) VALUES('group-test',$1)",[boss]);
+    assert.equal((await request(identityUrl(),boss)).status,403,'rejoin invalidates old member instance');
+  } finally {
+    if(oldDisplay===undefined)delete process.env.DISPLAY_PROFILE_ENABLED;else process.env.DISPLAY_PROFILE_ENABLED=oldDisplay;
+    if(oldChat===undefined)delete process.env.DISPLAY_PROFILE_CHAT_ENABLED;else process.env.DISPLAY_PROFILE_CHAT_ENABLED=oldChat;
+  }
   const photo=new FormData();photo.append('photo',new Blob(['fake']),'photo.jpg');assert.equal((await request('/api/chat/room/group-test/photo',worker,'POST',photo)).status,403);
   const profile=(await (await request('/api/users/me',worker)).json()).user;assert.equal(profile.current_rate,25);assert.equal(profile.scheduled_rates[0].hourly_rate,30);assert.equal(profile.id,worker);
   const noRate=(await (await request('/api/users/me',outside)).json()).user;assert.equal(noRate.current_rate,null);

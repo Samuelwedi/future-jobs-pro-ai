@@ -417,6 +417,48 @@ router.post('/create-group', async (req: Request, res: Response) => {
   } catch (error) { creationFailure(res, error); }
 });
 
+const presentationUuid = (value: unknown): value is string =>
+  typeof value === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(value);
+router.get('/room/:roomId/sender-presentations', async (req, res) => {
+  res.set('Cache-Control','private, no-store');
+  if (process.env.DISPLAY_PROFILE_ENABLED !== 'true' || process.env.DISPLAY_PROFILE_CHAT_ENABLED !== 'true') {
+    return res.status(404).json({success:false,code:'CHAT_PRESENTATION_DISABLED'});
+  }
+  const roomId = String(req.params.roomId);
+  if (roomId.startsWith('support-ticket-')) return res.status(404).json({success:false,code:'CHAT_PRESENTATION_DISABLED'});
+  const {expectedActorId,expectedCompanyId,membershipInstanceId,senderIds} = req.query;
+  const ids = typeof senderIds === 'string' && senderIds.length <= 100 * 37 - 1 ? senderIds.split(',') : [];
+  if (Object.keys(req.query).length !== 4 || !presentationUuid(expectedActorId) || !presentationUuid(expectedCompanyId)
+    || !presentationUuid(membershipInstanceId) || !ids.length || !ids.every(presentationUuid) || new Set(ids).size !== ids.length) {
+    return res.status(400).json({success:false,code:'CHAT_PRESENTATION_INVALID'});
+  }
+  try {
+    const decoded = verifyToken(req);
+    const gatedCompany = res.locals.subscriptionActor?.companyId;
+    if (decoded.id !== expectedActorId || (gatedCompany != null && gatedCompany !== expectedCompanyId)) {
+      throw new ChatMediaAccessError(403,'CHAT_ACCESS_DENIED','Conversation access is no longer available.');
+    }
+    const identity: ChatMediaIdentity = {actorId:decoded.id,claimedCompanyId:decoded.companyId,
+      requestCompanyId:expectedCompanyId,expiresAt:decoded.exp,notBefore:decoded.nbf};
+    const expected = {roomId,actorCompanyId:expectedCompanyId,targetCompanyId:expectedCompanyId,
+      membershipInstance:membershipInstanceId,ticketOwnerId:null};
+    const presentations = await readChatMediaPolicy(identity,roomId,expected,async(client)=>{
+      const {rows} = await client.query(`SELECT u.id AS "senderId",
+        COALESCE(p.display_name, NULLIF(TRIM(COALESCE(u.first_name,'') || ' ' || COALESCE(u.last_name,'')),'')) AS "displayName",
+        u.profile_pic AS "avatarUrl"
+        FROM users u LEFT JOIN user_display_profiles p ON p.user_id=u.id AND p.company_id=u.company_id
+        WHERE u.company_id=$1::uuid AND COALESCE(u.is_active,TRUE)=TRUE AND u.id=ANY($2::uuid[])
+          AND EXISTS(SELECT 1 FROM chat_room_members m WHERE m.room_id=$3 AND m.user_id=u.id)
+        ORDER BY u.id`, [expectedCompanyId,ids,roomId]);
+      return rows;
+    },false,'read');
+    return res.json({success:true,scope:{actorId:expectedActorId,companyId:expectedCompanyId,roomId,membershipInstanceId},presentations});
+  } catch(error) {
+    const failure = chatMediaFailure(error);
+    return res.status(failure.status).json(failure.body);
+  }
+});
+
 router.get('/room/:roomId/details', async (req, res) => {
  res.set('Cache-Control','private, no-store');
  try {
