@@ -245,3 +245,34 @@ test('native rejoin refreshes a direct room with one pending read, then guards a
   assert.equal(f.c.room.other_user_name,'Current');
   f.cleanup();
 });
+
+test('authorized history updates same-message sender fields but keeps live attachment, body and receipt', async()=>{
+  const f=fixture();await f.start();await f.join();
+  const old=message('one',{sender_id:'peer',sender_name:'Before',sender_avatar:'old.jpg',
+    message:'live text',attachment_id:'live-file',view_version:'current-view',receipt:'observed'});
+  f.fire('new-message',old);
+  f.reads[0].resolve({messages:[message('one',{sender_id:'peer',sender_name:'After',sender_avatar:null,
+    message:'stale text',attachment_id:null,view_version:'old-view',receipt:'not-observed'})]});await settle();
+  assert.equal(f.c.messages[0].sender_name,'After');
+  assert.equal(f.c.messages[0].sender_avatar,null);
+  assert.equal(f.c.messages[0].message,'live text');
+  assert.equal(f.c.messages[0].attachment_id,'live-file');
+  assert.equal(f.c.messages[0].view_version,'current-view');
+  assert.equal(f.c.messages[0].receipt,'observed');
+  f.cleanup();
+});
+test('history may not project missing, malformed or other sender/room/company fields onto a matching id',()=>{
+  const f=fixture(), old=message('one',{sender_name:'Before',sender_avatar:'old.jpg'});
+  for (const altered of [{sender_id:'other'},{room_id:'other'},{company_id:'other'}]) {
+    const results=f.c.mergeMessages([message('one',{sender_name:'Wrong',sender_avatar:'wrong.jpg',...altered})],[old],true);
+    assert.equal(results[0],old);
+  }
+  const results=f.c.mergeMessages([message('one',{sender_name:undefined,sender_avatar:{}})],[old],true);
+  assert.equal(results[0].sender_name,'Before');assert.equal(results[0].sender_avatar,'old.jpg');
+  f.cleanup();
+});
+test('legacy/support merge does not apply presentation refresh',()=>{
+  const f=fixture(), old=message('one',{sender_name:'Before',sender_avatar:'old.jpg'});
+  assert.equal(f.c.mergeMessages([message('one',{sender_name:'After',sender_avatar:'new.jpg'})],[old])[0],old);
+  f.cleanup();
+});

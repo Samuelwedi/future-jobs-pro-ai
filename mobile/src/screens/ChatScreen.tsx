@@ -31,9 +31,27 @@ function validMessage(message: any, roomId: string, companyId: string) {
     && (message.created_at === null || (typeof message.created_at === 'string' && Number.isFinite(Date.parse(message.created_at))));
 }
 
-function mergeMessages(previous: any[], incoming: any[]) {
+function mergeMessages(previous: any[], incoming: any[], refreshHistoryPresentation = false) {
   const byId = new Map(previous.map(message => [message.id, message]));
-  for (const message of incoming) byId.set(message.id, message);
+  for (const message of incoming) {
+    const history = byId.get(message.id);
+    if (!refreshHistoryPresentation || !history || history.sender_id !== message.sender_id
+      || history.room_id !== message.room_id || history.company_id !== message.company_id) {
+      byId.set(message.id, message);
+      continue;
+    }
+    // The already-rendered row still owns content, media and receipt state.
+    // Only the exact matching history row may refresh sender presentation.
+    let row = message;
+    for (const field of ['sender_name', 'sender_avatar']) {
+      const value = history[field];
+      if ((value === null || typeof value === 'string') && value !== message[field]) {
+        if (row === message) row = { ...message };
+        row[field] = value;
+      }
+    }
+    byId.set(message.id, row);
+  }
   return Array.from(byId.values()).sort((a, b) =>
     (a.created_at === null ? (b.created_at === null ? 0 : 1) : b.created_at === null ? -1
       : Date.parse(a.created_at) - Date.parse(b.created_at)) || a.id.localeCompare(b.id));
@@ -224,7 +242,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
           },
           current: historyCurrent,
           valid: message => validMessage(message, roomId, user.companyId),
-          merge: rows => setMessages(previous => mergeMessages(rows, previous)),
+          merge: rows => setMessages(previous => mergeMessages(rows, previous, ordinary)),
           publish: setHistory,
           failed: cause => {
             views.failed(cause);
