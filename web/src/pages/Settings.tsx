@@ -1,3 +1,4 @@
+import DisplayNameSettings from '../components/DisplayNameSettings';
 import { captureAuthSession, updateAuthUser } from '../services/authSession';
 import { api } from '../services/api';
 import { Link as RouterLink } from 'react-router-dom';
@@ -148,6 +149,7 @@ export default function Settings() {
           >
             {saving ? 'Saving…' : 'Save Changes'}
           </Button>
+          <DisplayNameSettings />
         </Paper>
       </Container>
     </Box>
