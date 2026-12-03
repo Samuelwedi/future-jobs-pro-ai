@@ -46,6 +46,7 @@ test('foreground loss marks in-flight writes uncertain; resume never retries or 
 });
 test('history, polling, focus, reconnect and socket callbacks are scoped, deduplicated and read-only',async()=>{
  const {c}=fixture(),history=[],rooms=[],callbacks={};let joins=0,disconnects=0,joinAck;
+ c.senderController={current:null};c.createWebSenderPresentation=()=>({accept(){},dispose(){}});
  c.openChatSession=(_room,_owner,current)=>({...c.makeSession(),isCurrent:()=>current()&&c.auth,readMessages:()=>{const d=deferred();history.push(d);return d.promise;},readRoom:()=>{const d=deferred();rooms.push(d);return d.promise;}});
  c.io=(_url,options)=>{assert.deepEqual([...options.transports],['websocket','polling']);return {on:(key,fn)=>callbacks[key]=fn,emit:(key,_room,ack)=>{if(key==='join-room'){joins++;joinAck=ack;}},disconnect:()=>disconnects++};};
  const cleanup=effect('const fetchMessages',c)();assert.equal(history.length,1);assert.equal(rooms.length,1);

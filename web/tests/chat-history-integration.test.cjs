@@ -9,6 +9,7 @@ const evaluate=(code,c)=>vm.runInNewContext(ts.transpileModule(code,{compilerOpt
 function fixture(roomDetails){
  const calls=[],pending=[],callbacks={},listeners={},docListeners={},intervals=[];
  const c={isSupport:false,viewsRef:{current:null},privateMembership:{current:null},parseViewHistory:()=>null,roomId:'room',user:{id:'owner',companyId:'company',role:'employee',token:'token'},foreground:{current:{active:true,epoch:1}},sessionRef:{current:null},historyRef:{current:null},historyState:{current:exportsHistory.createHistoryState()},createHistoryController:exportsHistory.createHistoryController,scope:true,messages:[],scrolls:0,WS_URL:'https://example.test'};
+ c.senderScopes=[];c.senderController={current:null};c.createWebSenderPresentation=()=>({accept:scope=>c.senderScopes.push(scope),dispose(){}});
  c.isCurrent=()=>c.scope;c.setReady=v=>c.ready=v;c.setConnected=v=>c.connected=v;c.setLoading=v=>c.loading=v;c.setError=v=>c.error=v;c.setRoom=v=>c.room=typeof v==='function'?v(c.room):v;c.setHistory=v=>c.history=v;c.accessChanged=()=>{c.scope=false;c.messages=[];};
  c.mergeMessages=incoming=>{c.messages=exportsHistory.mergeHistoryRows(c.messages,incoming);};c.messagesEndRef={current:{scrollIntoView:()=>c.scrolls++}};
  c.window={setInterval:fn=>{intervals.push(fn);return 1;},clearInterval:()=>{},setTimeout:fn=>fn(),addEventListener:(k,fn)=>listeners[k]=fn,removeEventListener:(k)=>delete listeners[k]};
@@ -86,4 +87,17 @@ test('web socket rejoin refreshes only direct presentation and rejects a late re
  f.callbacks.disconnect();f.join();assert.equal(reads.length,3);f.cleanup();
  reads[2]({success:true,room:{...room,other_user_name:'Late'}});await new Promise(setImmediate);
  assert.equal(f.c.room.other_user_name,'New');
+});
+
+test('actual history effect enables the sender overlay only from accepted scoped history',async()=>{
+ const f=fixture(), scope={actorId:'owner',companyId:'company',roomId:'room',membershipInstanceId:'generation-A'};
+ f.c.viewsRef.current={historyEpoch:()=>7,historyCurrent:stamp=>stamp===7,acceptHistory(){}};
+ f.c.parseViewHistory=data=>data.viewContext||null;f.c.replacePrivateMembership=()=>false;
+ await f.reply({...page(1,1),senderPresentationAvailable:true,viewContext:scope});
+ assert.deepEqual(f.c.senderScopes,[],'a history response begun before the observer is installed cannot opt in');
+ f.join();await f.reply({...page(1,1),senderPresentationAvailable:true,viewContext:scope});
+ assert.equal(f.c.senderScopes.at(-1),scope);
+ f.intervals[0]();await f.reply({...page(1,1),viewContext:scope});
+ assert.equal(f.c.senderScopes.at(-1),null);
+ f.cleanup();
 });

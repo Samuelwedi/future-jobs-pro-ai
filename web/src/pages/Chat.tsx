@@ -12,6 +12,7 @@ import { WS_URL } from '../services/api';
 import { chatOwnerKey, openChatSession, readChatOwner, type ChatOwner } from '../services/chatSession';
 import { createHistoryController, createHistoryState, historyView, mergeHistoryRows, type HistoryView } from '../services/chatHistory';
 import { createPrivateViewObserver, parseViewHistory, privateViewLabel, PRIVATE_VIEW_HISTORY_NOTE, type ViewCount } from '../services/chatViews';
+import { createWebSenderPresentation, webSenderIds, type ChatSenderRows } from '../services/chatSenderPresentation';
 import { browserTextStore } from '../services/chatTextQueue';
 import { createTextRecord, validTextReceipt, type TextRecord, type TextRows } from '../services/chatTextOutbox';
 import { readTextAuthorization } from '../services/chatTextTransport';
@@ -134,6 +135,11 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
   const [uploading, setUploading] = useState(false);
   const [sending, setSending] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
+  const senderController = useRef<ReturnType<typeof createWebSenderPresentation> | null>(null);
+  const [senderSnapshot, setSenderSnapshot] = useState<{ session: ChatSession; rows: ChatSenderRows } | null>(null);
+  const senderMessageRows = useRef(messages);
+  senderMessageRows.current = messages;
+  useEffect(() => { senderController.current?.schedule(); }, [messages]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -250,13 +256,22 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
     const session = openChatSession(roomId, user, () => active && isCurrent() && foreground.current.active && foreground.current.epoch === epoch);
     sessionRef.current = session;
     setReady(true);
+    const sender = isSupport ? null : createWebSenderPresentation({
+      session,
+      candidates: () => webSenderIds(senderMessageRows.current, messageListRef.current, user.id),
+      publish: rows => setSenderSnapshot(rows ? { session, rows } : null),
+    });
+    senderController.current = sender;
+    const clearSender = () => sender?.accept(null);
+    if (sender) window.addEventListener('chat-views-unsupported', clearSender);
     const historyController = createHistoryController<Message>(historyState.current, {
       readMessages: query => session.readMessages({ ...query, views: !isSupport }),
       captureRead: () => viewsRef.current?.historyEpoch(),
       onAcceptedPage: (data, _before, stamp) => {
         if (isSupport || !viewsRef.current?.historyCurrent(stamp)) return true;
         const next = parseViewHistory(data, user, roomId);
-        if (next && replacePrivateMembership(next.membershipInstanceId)) return false;
+        if (next && replacePrivateMembership(next.membershipInstanceId)) { clearSender(); return false; }
+        sender?.accept(data.senderPresentationAvailable === true ? next : null);
         viewsRef.current?.acceptHistory(data);
         return true;
       },
@@ -328,6 +343,9 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
     return () => {
       active = false;
       historyController.dispose();
+      sender?.dispose();
+      if (sender) window.removeEventListener('chat-views-unsupported', clearSender);
+      if (senderController.current === sender) senderController.current = null;
       if (historyRef.current === historyController) historyRef.current = null;
       if (sessionRef.current === session) sessionRef.current = null;
       window.clearInterval(poll);
@@ -517,12 +535,17 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
     void uploadFile(file, photo);
   };
 
+  const currentSenderRows = senderSnapshot && senderSnapshot.session === sessionRef.current
+    && senderSnapshot.session.isCurrent() ? senderSnapshot.rows : null;
   const renderMessage = (msg: Message) => {
     const isMine = msg.sender_id === user.id;
-    const senderName = msg.sender_name || (msg.first_name && msg.last_name ? `${msg.first_name} ${msg.last_name}` : 'Unknown');
+    const currentSender = currentSenderRows?.get(msg.sender_id);
+    const senderName = currentSender ? currentSender.displayName || 'Team member'
+      : msg.sender_name || (msg.first_name && msg.last_name ? `${msg.first_name} ${msg.last_name}` : 'Unknown');
+    const senderAvatar = currentSender ? currentSender.avatarUrl : msg.sender_avatar;
     return (
-      <Box key={msg.id} data-message-id={msg.id} sx={{ display: 'flex', justifyContent: isMine ? 'flex-end' : 'flex-start', mb: 1.5 }}>
-        {!isMine && <Avatar src={msg.sender_avatar || undefined} sx={{width:28,height:28,mr:1}}>{senderName.charAt(0)}</Avatar>}
+      <Box key={msg.id} data-message-id={msg.id} data-chat-sender={!isMine && !isSupport ? msg.sender_id : undefined} sx={{ display: 'flex', justifyContent: isMine ? 'flex-end' : 'flex-start', mb: 1.5 }}>
+        {!isMine && <Avatar src={senderAvatar || undefined} sx={{width:28,height:28,mr:1}}>{senderName.charAt(0)}</Avatar>}
         <Paper
           data-chat-view-id={!isMine && !isSupport ? msg.id : undefined}
           data-chat-view-version={!isMine && !isSupport ? msg.view_version : undefined}
@@ -629,7 +652,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
         {history.hasOlder && <Button disabled={!ready || !!history.busy || history.refreshRequired} onClick={() => void historyRef.current?.older()}>{history.pageError && !history.gaps ? 'Retry older messages' : 'Load older messages'}</Button>}
         {history.initialized && history.hasOlder === false && !history.gaps && <Typography variant="caption" sx={{ color: '#7D8FA2', p: 1 }}>Beginning of conversation</Typography>}
       </Box>
-      <Box ref={messageListRef} sx={{ flex: 1, minHeight: 420, maxHeight: 'calc(100vh - 260px)', overflowY: 'auto', p: { xs: 2, md: 3 }, bgcolor: palette.background }}>
+      <Box ref={messageListRef} onScroll={() => senderController.current?.schedule()} sx={{ flex: 1, minHeight: 420, maxHeight: 'calc(100vh - 260px)', overflowY: 'auto', p: { xs: 2, md: 3 }, bgcolor: palette.background }}>
         {messages.length === 0 && history.initialized && !error && <Stack alignItems="center" justifyContent="center" sx={{ minHeight: 350 }}><ForumOutlined sx={{ color: '#526579', fontSize: 54 }} /><Typography sx={{ color: '#FFF', mt: 2 }}>No messages yet</Typography><Typography sx={{ color: '#7D8FA2' }}>Send the first message to begin.</Typography></Stack>}
         {messages.map(renderMessage)}
       </Box>

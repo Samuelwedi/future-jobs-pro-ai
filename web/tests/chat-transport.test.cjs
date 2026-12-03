@@ -46,3 +46,27 @@ test('paginated body completion and cursor errors remain fenced across auth ABA 
 });
 
 test('ordinary text cannot call the explicit legacy support transport',async()=>{const f=fixture();const session=f.chat.openChatSession('ordinary-room',f.owner,()=>true);await assert.rejects(session.sendSupportMessage('hello'),e=>e.code==='CHAT_NOT_SENT');assert.equal(f.calls.length,0);});
+
+test('sender profile read is room and auth scoped, no-store and refuses redirects',async()=>{
+ const f=fixture();const session=f.chat.openChatSession('private/room',f.owner,()=>true);
+ const scope={actorId:f.owner.id,companyId:f.owner.companyId,roomId:'private/room',membershipInstanceId:'incarnation'};
+ f.queue.push(async()=>response());await session.readSenderPresentations(scope,['one','two'],()=>true);
+ const call=f.calls[0];assert.match(call.url,/private%2Froom\/sender-presentations\?/);
+ assert.equal(new URL(call.url,'https://example.test').searchParams.get('senderIds'),'one,two');
+ assert.equal(call.init.redirect,'error');assert.equal(call.init.cache,'no-store');
+ await assert.rejects(session.readSenderPresentations({...scope,roomId:'other'},['one'],()=>true),e=>e.code==='CHAT_PRESENTATION_PAUSED');
+ await assert.rejects(f.session.readSenderPresentations({...scope,roomId:'support-ticket-room'},['one'],()=>true),e=>e.code==='CHAT_PRESENTATION_PAUSED');
+ let ok=true;const pending=deferred();f.queue.push(()=>pending.promise);const late=session.readSenderPresentations(scope,['one'],()=>ok);
+ ok=false;pending.resolve(response());await assert.rejects(late,e=>e.code==='CHAT_STALE');
+ assert.equal(f.calls.length,2);
+});
+
+test('legacy history fallback strips both private scope and sender profile capability',async()=>{
+ const f=fixture();const session=f.chat.openChatSession('private-room',f.owner,()=>true);
+ f.queue.push(async()=>response(400,{code:'CHAT_QUERY_INVALID'}),async()=>response(200,
+   {success:true,viewContext:{},senderPresentationAvailable:true,messages:[{id:'a',view_version:'private'}]}));
+ const data=await session.readMessages({views:true});
+ assert.equal(data.viewContext,undefined);assert.equal(data.senderPresentationAvailable,undefined);
+ assert.equal(data.messages[0].view_version,undefined);
+ assert.equal(f.calls.length,2);
+});
