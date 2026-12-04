@@ -166,6 +166,10 @@ export function createChatHistory(options: {
   };
   return {
     refresh,
+    refreshIfIdle: () => {
+      if (busy || problem || !current('initial')) return false;
+      refresh(); return true;
+    },
     older: () => {
       if (busy || problem || !older || !current('initial')) return;
       budget = 0;

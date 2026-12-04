@@ -57,7 +57,7 @@ test('rejoin, capability loss and expired session retire the panel and fence old
 test('native panel closes in background and only opens on a confirmed current group',()=>{
   const file=src('screens/ChatScreen.tsx');
   assert.match(file,/groupRoster\?\.accept\(!changed && data\?\.groupMemberPresentationAvailable === true \? presentation : null\)/);
-  assert.match(file,/else groupRoster\?\.close\(\)/);
+  assert.match(file,/else \{\s*pauseDelivery\(\);\s*groupRoster\?\.close\(\)/);
   assert.match(file,/showRoster && room\?\.is_group === true/);
 });
 test('real native chat lifecycle admits current group history, reads on demand and drops data on background', async()=>{

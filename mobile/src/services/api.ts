@@ -433,10 +433,11 @@ class ApiService {
       }
     };
     const config = { expectedAuthToken: token!, expectedAuthRevision: revision, expectedCurrent: current, expectedBeforeDispatch: beforeDispatch, fenceUnauthorizedToCurrent: true } as EvidenceConfig;
-    const read = async (url: string, requestCurrent: () => boolean = () => true) => {
+    const read = async (url: string, requestCurrent: () => boolean = () => true, quietChatText = false) => {
       const assertReadCurrent = () => { assertCurrent(); if (!requestCurrent()) throw evidenceError('CHAT_NOT_SENT', 'Conversation request changed.'); };
       assertReadCurrent();
       const response = await this.client.get(url, { ...config,
+        ...(quietChatText ? { quietChatText: true, headers: { 'Cache-Control': 'no-store' } } : {}),
         expectedCurrent: () => isCurrent() && requestCurrent(),
         expectedBeforeDispatch: async () => { await beforeDispatch(); assertReadCurrent(); },
       } as EvidenceConfig);
@@ -609,6 +610,20 @@ class ApiService {
           expectedActorId: context.actorId, expectedCompanyId: context.companyId,
           membershipInstanceId: context.membershipInstanceId, messages: messages.map(row => ({ ...row })),
         }, visible);
+      },
+      directTextDelivery: (context: ViewContext, messages: readonly ViewedMessage[], writeReceipt: boolean, guard: () => boolean) => {
+        if (context.actorId !== owner.id || context.companyId !== owner.companyId || context.roomId !== roomId
+          || roomId.startsWith('support-ticket-') || !messages.length || messages.length > (writeReceipt ? 100 : 50)) {
+          throw evidenceError('CHAT_VIEW_PAUSED', 'Invalid delivery receipt scope.');
+        }
+        const scope = { expectedActorId: context.actorId, expectedCompanyId: context.companyId,
+          membershipInstanceId: context.membershipInstanceId };
+        const path = `/chat/room/${encodeURIComponent(roomId)}/delivery-receipts`;
+        const pairs = messages.map(({id, viewVersion}) => ({id, viewVersion}));
+        if (writeReceipt) return acknowledgeViews(path, { ...scope, messages: pairs }, guard);
+        const params = Object.entries(scope).map(([key, value]) => `${key}=${encodeURIComponent(value)}`).join('&');
+        const query = encodeURIComponent(pairs.map(row => `${row.id}:${row.viewVersion}`).join(','));
+        return read(`${path}?${params}&messages=${query}`, guard, true);
       },
       readRoom: (requestCurrent?: () => boolean) => read(`/chat/room/${encodeURIComponent(roomId)}/details`, requestCurrent),
       sendMessage: (message: string) => write('/chat/message', { roomId, message }),

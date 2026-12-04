@@ -50,7 +50,7 @@ test('a failed write neither applies nor blocks later operations',async()=>{
 test('screen applies palettes to stable list rows, displays accessible opt-in settings and translates choices',()=>{
  assert.match(screen,/key=\{scope\}/);
  assert.match(screen,/appearanceLifetime\.current === lifetime && isCurrent\(\)/);
- assert.match(screen,/extraData=\{listPresentation\}/); assert.match(screen,/\{ appearance, senderRows: senderPresentation.rows \}/);
+ assert.match(screen,/extraData=\{listPresentation\}/); assert.match(screen,/\{ appearance, senderRows: senderPresentation.rows, deliveryRows \}/);
  assert.match(screen,/isMine \? palette\.outgoing : palette\.incoming/);
  assert.match(screen,/accessibilityRole="radiogroup"/);
  for(const label of ['Chat appearance (this device)','Default','Ocean','Forest','Chat appearance could not be loaded.','Chat appearance could not be saved. Try again.'])

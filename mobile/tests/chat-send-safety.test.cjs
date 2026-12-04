@@ -10,6 +10,7 @@ const message=(id='saved',extra={})=>({id,room_id:'room',company_id:'company',se
 function fixture(){const pending=deferred(),events=[],c={input:'hello',sending:false,uploading:false,roomId:'room',user:{id:'owner',companyId:'company',role:'employee'},room:{can_edit_photo:true},mounted:{current:true},sendLock:{current:false},mediaLock:{current:false},mediaUncertainRef:{current:false},draft:{current:{text:'hello',revision:1}},uncertainTexts:{current:new Set()},uncertainMessages:[],mediaUncertain:false,sessionRef:{current:null},socketRef:{current:null},flatListRef:{current:null},auth:true,scope:true,t:s=>s,events,messages:[],api:{post:()=>{events.push('send');return pending.promise;}}};
  c.roomScopeRevision={current:0};c.denied={current:false};c.views={covered:()=>{},history:()=>false,failed:()=>{}};
  c.senderPresentation={accept(){}};c.senderPresentationScope=()=>null;
+ c.deliveryRef={current:null};c.createMobileDirectTextDelivery=()=>({accept(){},pause(){},dispose(){}});
  c.rosterRef={current:null};c.createGroupRoster=()=>({accept(){},close(){},dispose(){}});
  c.createChatHistory=createChatHistory;c.historyRef={current:null};c.nearBottom={current:true};c.scrollAfterLayout={current:false};c.setHistory=()=>{};
  c.isCurrent=()=>c.mounted.current&&c.auth&&c.scope;

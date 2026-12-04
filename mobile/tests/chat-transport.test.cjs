@@ -288,3 +288,29 @@ test('native display profile transport fences the original owner and never queue
   f.beforeSend=async()=>{view=false;};await assert.rejects(f.api.sendOwnDisplayProfile(room,()=>view,{displayName:'No',expectedRevision:null}));
   assert.equal(f.sent.length,2);assert.equal(f.queued.length,0);
 });
+
+test('delivery read/write use the isolated quiet scope and reject offline or stale dispatch without queueing',async()=>{
+ const f=setup(),session=await f.api.openChatSession('room/x',owner,()=>true);
+ const scope={actorId:owner.id,companyId:owner.companyId,roomId:'room/x',membershipInstanceId:'incarnation'};
+ const pairs=[{id:'message',viewVersion:'version'}];
+ await session.directTextDelivery(scope,pairs,true,()=>true);
+ await session.directTextDelivery(scope,pairs,false,()=>true);
+ assert.equal(f.sent[0].url,'/chat/room/room%2Fx/delivery-receipts');
+ assert.deepEqual(JSON.parse(JSON.stringify(f.sent[0].data)),{expectedActorId:owner.id,expectedCompanyId:owner.companyId,membershipInstanceId:'incarnation',messages:pairs});
+ const parsed=new URL(f.sent[1].url,'https://example.test');
+ assert.deepEqual(Object.fromEntries(parsed.searchParams),{expectedActorId:owner.id,expectedCompanyId:owner.companyId,membershipInstanceId:'incarnation',messages:'message:version'});
+ assert.equal(f.sent[1].config.headers['Cache-Control'],'no-store');
+ for(const {config} of f.sent) assert.equal(config.quietChatText,true);
+ let guard=true;f.beforeSend=async()=>{guard=false;};
+ for(const write of [true,false]) {
+  guard=true;
+  await assert.rejects(session.directTextDelivery(scope,pairs,write,()=>guard));
+  assert.throws(()=>session.directTextDelivery({...scope,companyId:'other'},pairs,write,()=>true));
+  assert.throws(()=>session.directTextDelivery(scope,Array(write?101:51).fill(pairs[0]),write,()=>true));
+ }
+ f.online=async()=>false;
+ await assert.rejects(session.directTextDelivery(scope,pairs,true,()=>true));
+ const support=await f.api.openChatSession('support-ticket-example',owner,()=>true);
+ assert.throws(()=>support.directTextDelivery({...scope,roomId:'support-ticket-example'},pairs,false,()=>true));
+ assert.equal(f.sent.length,2);assert.equal(f.queued.length,0);
+});

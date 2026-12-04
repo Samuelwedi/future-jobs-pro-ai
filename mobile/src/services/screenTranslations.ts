@@ -1585,6 +1585,7 @@ export const screenCopy: Record<string, [string, string]> = {
   "Forest": ["Bosque", "Forêt"],
   "Chat appearance could not be loaded.": ["No se pudo cargar la apariencia del chat.", "Impossible de charger l’apparence du chat."],
   "Chat appearance could not be saved. Try again.": ["No se pudo guardar la apariencia del chat. Inténtalo de nuevo.", "Impossible d’enregistrer l’apparence du chat. Réessayez."],
+  "Delivered": ["Entregado", "Distribué"],
   "Time unavailable": ["Hora no disponible", "Heure indisponible"],
   "Loading conversation history": ["Cargando el historial de la conversación", "Chargement de l’historique de la conversation"],
   "History position expired. Refresh to continue; loaded messages will stay visible.": ["La posición del historial ha caducado. Actualiza para continuar; los mensajes cargados seguirán visibles.", "La position dans l’historique a expiré. Actualisez pour continuer ; les messages chargés resteront visibles."],
