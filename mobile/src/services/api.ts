@@ -558,7 +558,7 @@ class ApiService {
       isCurrent,
       // This existing endpoint derives company from the authenticated user and
       // returns active coworkers only. Do not send a caller-selected company.
-      readUsers: () => read('/users/company'),
+      readUsers: () => read('/users/company?chatPresentation=1'),
       createDirect: (userId2: string) => write('/chat/create-direct', { userId2 }),
       createGroup: async (name: string, memberIds: string[]) => {
         if (!Array.isArray(memberIds) || !memberIds.length || memberIds.length > MAX_CHAT_GROUP_MEMBER_IDS) {

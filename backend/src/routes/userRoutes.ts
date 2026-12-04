@@ -61,6 +61,25 @@ router.get('/company', async (req: Request, res: Response) => {
     const companyId = userRes.rows[0].company_id;
     if (!companyId) return res.status(401).json({ success: false, message: 'Not authenticated' });
 
+    if (req.query.chatPresentation === '1') {
+      res.set('Cache-Control', 'private, no-store');
+      if (process.env.DISPLAY_PROFILE_ENABLED === 'true' && process.env.DISPLAY_PROFILE_CHAT_ENABLED === 'true') {
+        try {
+          const picker = await pool.query(`SELECT u.id, u.first_name, u.last_name, u.role, u.profile_pic, p.display_name
+            FROM users requester JOIN users u ON u.company_id=requester.company_id
+            LEFT JOIN user_display_profiles p ON p.user_id=u.id AND p.company_id=u.company_id
+            WHERE requester.id=$1 AND requester.company_id=$2::uuid
+              AND ($3::uuid IS NULL OR requester.company_id=$3::uuid)
+              AND COALESCE(requester.is_active,TRUE)=TRUE AND COALESCE(u.is_active,TRUE)=TRUE
+            ORDER BY u.first_name,u.id`, [decoded.id,companyId,decoded.companyId ?? null]);
+          if (!picker.rows.length) return res.status(403).json({success:false,message:'Company access changed'});
+          return res.json({success:true, chatPresentation:true, users:picker.rows});
+        } catch (error: any) {
+          if (error?.code !== '42P01' || !String(error.message).includes('user_display_profiles')) throw error;
+        }
+      }
+    }
+
     // ✅ Select only columns that exist
     const result = await pool.query(
       `SELECT id, first_name, last_name, email, role, profile_pic

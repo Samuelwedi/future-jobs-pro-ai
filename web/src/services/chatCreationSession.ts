@@ -59,7 +59,7 @@ export function openChatCreationSession(owner: ChatOwner, viewCurrent: () => boo
     isCurrent,
     // Company and current active coworkers are derived by the authenticated
     // endpoint. Never use the caller-selectable /users/company/:companyId route.
-    readUsers: () => request('/api/users/company'),
+    readUsers: () => request('/api/users/company?chatPresentation=1'),
     createDirect: (userId2: string) => {
       assertCurrent();
       validateMembers([userId2]);

@@ -9,7 +9,7 @@ import { getAuthRevision } from '../services/authSession';
 import { chatOwnerKey, readChatOwner, type ChatOwner } from '../services/chatSession';
 import { chatPersonId, MAX_CHAT_RECIPIENTS, openChatCreationSession } from '../services/chatCreationSession';
 
-type Person = { id: string; first_name: string; last_name: string; role: string };
+type Person = { id: string; first_name: string; last_name: string; role: string; display_name?: string; profile_pic?: string };
 type CreationSession = ReturnType<typeof openChatCreationSession>;
 const uncertainNotice = 'Creation not confirmed. It may already exist. Go back and check your conversations before trying again. Nothing will retry automatically.';
 
@@ -22,7 +22,9 @@ function readPeople(data: any, owner: ChatOwner): Person[] {
     ids.add(id);
     return { id, first_name: typeof person.first_name === 'string' ? person.first_name : '',
       last_name: typeof person.last_name === 'string' ? person.last_name : '',
-      role: typeof person.role === 'string' ? person.role : '' };
+      role: typeof person.role === 'string' ? person.role : '',
+      display_name: data.chatPresentation === true && typeof person.display_name === 'string' ? person.display_name : undefined,
+      profile_pic: typeof person.profile_pic === 'string' && person.profile_pic ? person.profile_pic : undefined };
   }).filter((person: Person) => person.id !== chatPersonId(owner.id));
 }
 
@@ -255,7 +257,7 @@ function OwnedNewChat({ owner, scopeCurrent }: { owner: ChatOwner; scopeCurrent:
       return;
     }
     const other = peopleRef.current.find(person => person.id === memberIds[0]);
-    const roomName = isGroup ? name : `${other?.first_name || ''} ${other?.last_name || ''}`.trim() || 'Chat';
+    const roomName = isGroup ? name : other?.display_name || `${other?.first_name || ''} ${other?.last_name || ''}`.trim() || 'Chat';
     createLock.current = session;
     setCreating(true);
     setStatus('');
@@ -289,7 +291,7 @@ function OwnedNewChat({ owner, scopeCurrent }: { owner: ChatOwner; scopeCurrent:
 
   const disabled = loading || loadError || creating || uncertain || !isCurrent();
   const lower = searchTerm.trim().toLowerCase();
-  const filtered = users.filter(person => `${person.first_name} ${person.last_name}`.toLowerCase().includes(lower));
+  const filtered = users.filter(person => (person.display_name || `${person.first_name} ${person.last_name}`).toLowerCase().includes(lower));
   return (
     <Box sx={{ bgcolor: '#080B10', minHeight: '100vh', py: { xs: 2, md: 4 } }}><Container maxWidth="md">
       <Box sx={{ display: 'flex', alignItems: 'center', mb: 3 }}>
@@ -323,10 +325,10 @@ function OwnedNewChat({ owner, scopeCurrent }: { owner: ChatOwner; scopeCurrent:
             {filtered.length === 0 ? <ListItem><ListItemText primary={users.length ? 'No matching people' : 'No other people available'} sx={{ color: '#888' }} /></ListItem>
               : filtered.map(person => {
                 const selected = selectedIds.includes(person.id);
-                const name = `${person.first_name} ${person.last_name}`.trim() || 'Unnamed person';
+                const name = person.display_name || `${person.first_name} ${person.last_name}`.trim() || 'Unnamed person';
                 return <ListItem key={person.id} button disabled={disabled} aria-selected={selected}
                   onClick={() => toggleUser(person.id)} sx={{ borderBottom: '1px solid #222' }}>
-                  <ListItemAvatar><Avatar sx={{ bgcolor: '#00D4FF' }}>{name.charAt(0).toUpperCase()}</Avatar></ListItemAvatar>
+                  <ListItemAvatar><Avatar src={person.profile_pic} sx={{ bgcolor: '#00D4FF' }}>{name.charAt(0).toUpperCase()}</Avatar></ListItemAvatar>
                   <ListItemText primary={name} secondary={person.role} primaryTypographyProps={{ color: '#FFF' }} secondaryTypographyProps={{ color: '#888' }} />
                   {selected && <Checkbox checked tabIndex={-1} sx={{ color: '#00D4FF' }} />}
                 </ListItem>;

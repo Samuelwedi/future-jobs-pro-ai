@@ -126,11 +126,23 @@ test('private chat attachments, room photos, and effective profile rates',async(
     await query("UPDATE users SET profile_pic='https://example.invalid/current.jpg' WHERE id=$1",[worker]);
     await query("INSERT INTO chat_room_members(room_id,user_id) VALUES('group-test',$1)",[foreign]);
     await query("INSERT INTO user_display_profiles VALUES($1,$2,'Wrong company',gen_random_uuid())",[worker,other]);
+    const getPeople=async(query='')=>{const r=await request('/api/users/company'+query,boss);assert.equal(r.status,200);return r.json();};
+    const picker=await getPeople('?chatPresentation=1');
+    assert.equal(picker.chatPresentation,true);
+    assert.equal(picker.users.find(u=>u.id===worker).display_name,'Current name');
+    assert.equal(picker.users.find(u=>u.id===worker).profile_pic,'https://example.invalid/current.jpg');
+    assert.equal(picker.users.find(u=>u.id===worker).email,undefined);
+    assert.equal(picker.users.some(u=>u.id===foreign||u.id===inactive),false);
+    const regular=await getPeople();
+    assert.equal(regular.chatPresentation,undefined);
+    assert.equal(regular.users.find(u=>u.id===worker).display_name,undefined);
+
     assert.deepEqual(await roomPresentations(),['Current name','https://example.invalid/current.jpg']);
     assert.equal((await request('/api/chat/room/empty-direct/details',outside)).status,403);
     assert.equal((await request('/api/chat/room/empty-direct/details',foreign)).status,403);
     assert.equal((await (await request('/api/users/me',worker)).json()).user.first_name,'Test');
     delete process.env.DISPLAY_PROFILE_CHAT_ENABLED;
+    assert.equal((await getPeople('?chatPresentation=1')).chatPresentation,undefined);
     assert.deepEqual(await roomPresentations(),['Test User','https://example.invalid/current.jpg']);
     process.env.DISPLAY_PROFILE_CHAT_ENABLED='true';
     const response=await request(identityUrl(),boss);assert.equal(response.status,200);

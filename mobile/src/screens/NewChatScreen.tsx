@@ -1,13 +1,13 @@
 import { useLang } from '../context/LanguageContext';
 import React, { useState, useEffect, useRef } from 'react';
-import { View, Text, StyleSheet, FlatList, TouchableOpacity, Alert, TextInput, ActivityIndicator } from 'react-native';
+import { View, Text, StyleSheet, FlatList, TouchableOpacity, Alert, TextInput, ActivityIndicator, Image } from 'react-native';
 import { useNavigation, useIsFocused } from '@react-navigation/native';
 import { useAuth } from '../context/AuthContext';
 import { api, MAX_CHAT_GROUP_MEMBER_IDS } from '../services/api';
 import { MaterialIcons } from '@expo/vector-icons';
 
 type ChatOwner = { id: string; companyId: string; role: string };
-type ChatPerson = { id: string; first_name: string; last_name: string; role: string };
+type ChatPerson = { id: string; first_name: string; last_name: string; role: string; display_name?: string; profile_pic?: string };
 type CreationSession = Awaited<ReturnType<typeof api.openChatCreationSession>>;
 
 function readPeople(data: any, ownerId: string): ChatPerson[] {
@@ -22,7 +22,9 @@ function readPeople(data: any, ownerId: string): ChatPerson[] {
     // older company accounts; they must not crash the selection screen.
     return { id: person.id, first_name: typeof person.first_name === 'string' ? person.first_name : '',
       last_name: typeof person.last_name === 'string' ? person.last_name : '',
-      role: typeof person.role === 'string' ? person.role : '' };
+      role: typeof person.role === 'string' ? person.role : '',
+      display_name: data.chatPresentation === true && typeof person.display_name === 'string' ? person.display_name : undefined,
+      profile_pic: typeof person.profile_pic === 'string' && person.profile_pic ? person.profile_pic : undefined };
   }).filter((person: ChatPerson) => person.id !== ownerId);
 }
 
@@ -153,7 +155,7 @@ function OwnedNewChat({ user, scopeCurrent }: { user: ChatOwner; scopeCurrent: (
     if (isGroup && !name) return Alert.alert(t('Enter a group name'));
     if (isGroup && name.length > 100) return Alert.alert(t('Group name must be 100 characters or fewer'));
     const otherUser = peopleRef.current.find(person => person.id === memberIds[0]);
-    const roomName = isGroup ? name : `${otherUser?.first_name || ''} ${otherUser?.last_name || ''}`.trim() || t('Chat');
+    const roomName = isGroup ? name : otherUser?.display_name || `${otherUser?.first_name || ''} ${otherUser?.last_name || ''}`.trim() || t('Chat');
     createLock.current = true;
     setCreating(true);
     setStatus('');
@@ -187,11 +189,13 @@ function OwnedNewChat({ user, scopeCurrent }: { user: ChatOwner; scopeCurrent: (
   const renderUser = ({ item }: { item: ChatPerson }) => {
     const isSelected = selectedIds.includes(item.id);
     const rowDisabled = disabled || (isGroup && !isSelected && selectedIds.length >= MAX_CHAT_GROUP_MEMBER_IDS);
-    const name = `${item.first_name} ${item.last_name}`.trim() || t('Unnamed person');
+    const name = item.display_name || `${item.first_name} ${item.last_name}`.trim() || t('Unnamed person');
     return (
       <TouchableOpacity accessibilityRole="button" accessibilityState={{ selected: isSelected, disabled: rowDisabled }} disabled={rowDisabled}
         style={[styles.userRow, isSelected && styles.userRowSelected, rowDisabled && styles.disabled]} onPress={() => toggleUser(item.id)}>
-        <View style={styles.avatar}><Text style={styles.avatarText}>{name.charAt(0).toUpperCase()}</Text></View>
+        <View style={styles.avatar}>{item.profile_pic
+          ? <Image source={{uri:item.profile_pic}} style={styles.avatarImage} />
+          : <Text style={styles.avatarText}>{name.charAt(0).toUpperCase()}</Text>}</View>
         <View style={styles.userInfo}>
           <Text style={styles.userName}>{name}</Text>
           <Text style={styles.userRole}>{item.role}</Text>
@@ -256,6 +260,7 @@ const styles = StyleSheet.create({
   list: { paddingHorizontal: 20, paddingBottom: 100 },
   userRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: '#222' },
   userRowSelected: { backgroundColor: '#1A3A4A', borderRadius: 12, paddingHorizontal: 12 },
+  avatarImage: { width:44, height:44, borderRadius:22 },
   avatar: { width: 44, height: 44, borderRadius: 22, backgroundColor: '#00D4FF', justifyContent: 'center', alignItems: 'center', marginRight: 14 },
   avatarText: { color: '#0A0A0A', fontSize: 18, fontWeight: 'bold' },
   userInfo: { flex: 1 },

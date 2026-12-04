@@ -64,7 +64,7 @@ test('inbox URI encodes exact owner identity and copies it before async prefligh
 test('creation picker and mutations use the captured session, active-company endpoint, and unchanged POST contracts', async () => {
   const f = setup(), session = await f.api.openChatCreationSession(owner, () => true);
   await session.readUsers(); await session.createDirect('other'); await session.createGroup('Crew', ['other']);
-  assert.deepEqual(f.sent.map(x => x.url), ['/users/company', '/chat/create-direct', '/chat/create-group']);
+  assert.deepEqual(f.sent.map(x => x.url), ['/users/company?chatPresentation=1', '/chat/create-direct', '/chat/create-group']);
   assert.deepEqual(JSON.parse(JSON.stringify(f.sent[1].data)), { userId2: 'other' });
   assert.deepEqual(JSON.parse(JSON.stringify(f.sent[2].data)), { name: 'Crew', memberIds: ['other'] });
   for (const request of f.sent) { assert.equal(request.config.expectedAuthToken, 'token'); assert.equal(request.config.expectedAuthRevision, 0); assert.equal(request.config.fenceUnauthorizedToCurrent, true); assert.equal(request.config.headers.Authorization, 'Bearer token'); }

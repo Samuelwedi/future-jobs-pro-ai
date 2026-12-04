@@ -212,7 +212,7 @@ test('StrictMode layout effect replay replaces the first read and rejects its la
 });
 
 test('actual creation transport uses captured credentials no-store current-company route and copied body', async () => {
-  const f = fixture(); assert.equal(f.reads[0].url, 'https://example.test/api/users/company'); assert.equal(f.reads[0].init.cache, 'no-store'); assert.equal(f.reads[0].init.headers.Authorization, 'Bearer token');
+  const f = fixture(); assert.equal(f.reads[0].url, 'https://example.test/api/users/company?chatPresentation=1'); assert.equal(f.reads[0].init.cache, 'no-store'); assert.equal(f.reads[0].init.headers.Authorization, 'Bearer token');
   await f.ready(); f.group('  Crew  '); f.select(); f.create(); assert.equal(f.posts[0].init.headers.Authorization, 'Bearer token'); assert.equal(f.posts[0].init.cache, 'no-store'); assert.deepEqual(f.posts[0].body, { name: 'Crew', memberIds: [personId] });
 });
 test('known precommit rejection permits deliberate retry but 500 503 network and timeout stay uncertain', async () => {
@@ -311,4 +311,16 @@ test('a stale router render cannot adopt a new browser visit before its location
   assert.equal(f.posts.length, 0); assert.equal(f.reads.length, 1, 'old router context must not open a new picker session');
   f.routerLocation = undefined; f.render(); assert.equal(f.reads.length, 2); f.reads[1].resolve(response(200, { success: true, users: [person()] })); await f.flush();
   assert.ok(f.row()); assert.equal(f.button('Start Chat').disabled, true); f.select(); f.create(); assert.equal(f.posts.length, 1);
+});
+
+test('new chat uses the scoped coworker name and photo but selects the original member ID',async()=>{
+  const f=fixture();await f.flush();
+  f.reads[0].resolve(response(200,{success:true,chatPresentation:true,users:[person(personId,{display_name:'Ali',profile_pic:'https://example.invalid/a.jpg'})]}));
+  await f.flush();
+  assert.ok(f.row('Ali'));assert.equal(f.row('Alice Baker'),undefined);
+  assert.equal(f.nodes('Avatar')[0].props.src,'https://example.invalid/a.jpg');
+  f.group('Crew');f.select('Ali');f.create();
+  assert.deepEqual(f.posts[0].body.memberIds,[personId]);
+  const legacy=fixture();await legacy.ready([person(personId,{display_name:'Not advertised'})]);
+  assert.ok(legacy.row('Alice Baker'));assert.equal(legacy.row('Not advertised'),undefined);
 });

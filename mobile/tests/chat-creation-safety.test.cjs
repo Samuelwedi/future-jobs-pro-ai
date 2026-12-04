@@ -242,3 +242,16 @@ test('group submit independently rejects an over-cap draft before the scoped API
   f.seedSelectedDraft(f.list().data.slice(0, 100).map(person => person.id)); submit();
   assert.equal(f.posts.length, 1); assert.equal(f.posts[0].body.memberIds.length, 100);
 });
+
+test('native picker uses advertised alias and avatar without changing group member identity',async()=>{
+  const f=fixture();await f.flush();
+  f.reads[0].resolve({success:true,chatPresentation:true,users:[person('other',{display_name:'Ali',profile_pic:'https://example.invalid/a.jpg'})]});
+  await f.flush();
+  const list=f.list(),node=list.renderItem({item:list.data[0]});
+  assert.equal(list.data[0].display_name,'Ali');assert.match(JSON.stringify(node),/Ali/);
+  assert.match(JSON.stringify(node),/https:\/\/example.invalid\/a.jpg/);
+  f.group('Crew');f.select();f.create();
+  assert.deepEqual(Array.from(f.posts[0].body.memberIds),['other']);
+  const legacy=fixture();await legacy.ready([person('other',{display_name:'Not advertised'})]);
+  assert.equal(legacy.list().data[0].display_name,undefined);
+});
