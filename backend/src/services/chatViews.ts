@@ -56,7 +56,7 @@ function sponsorFor(companyId: string) {
   const [id, company, extra] = (process.env.COMPLIMENTARY_TESTER_IDENTITY || '').trim().toLowerCase().split(':');
   return !extra && id && company === companyId && hasComplimentaryAccess(id, company) ? id : null;
 }
-async function authorize(client: PoolClient, identity: ViewIdentity, input: ViewRequest) {
+async function authorize(client: PoolClient, identity: ViewIdentity, input: Omit<ViewRequest,'messages'>) {
   assertIdentity(identity, input);
   // Lock order matches saved-text requests: actor/company, sponsor, room,
   // membership, ascending message IDs, ascending view rows. No lock upgrades.
@@ -97,6 +97,101 @@ function context(identity: ViewIdentity, input: ViewRequest) {
   return { actorId: identity.userId, companyId: input.expectedCompanyId, roomId: input.roomId,
     membershipInstanceId: input.membershipInstanceId };
 }
+type DeliveryScope = Omit<ViewRequest,'messages'>;
+export function parseDeliveryLookup(roomId: unknown, query: Record<string,unknown>): ViewRequest {
+  const { expectedActorId, expectedCompanyId, membershipInstanceId, messages } = query;
+  const entries = typeof messages === 'string' && messages.length <= 3699 ? messages.split(',') : [];
+  if (Object.keys(query).length !== 4 || !entries.length || entries.length > 50
+    || entries.some(value=>value.length!==73 || value[36]!==':')) return invalid();
+  return parseViewRequest(roomId,{ expectedActorId,expectedCompanyId,membershipInstanceId,
+    messages:entries.map(value=>({id:value.slice(0,36),viewVersion:value.slice(37)})) });
+}
+
+function deliveryStale(): never {
+  throw new ChatViewError(409,'CHAT_DELIVERY_STALE','Refresh the direct conversation before checking delivery.');
+}
+
+async function directDeliveryTransaction<T>(identity: ViewIdentity, input: DeliveryScope,
+  work: (client: PoolClient, peer: {userId:string; membershipId:string})=>Promise<T>, write: boolean) {
+  if (process.env.CHAT_DIRECT_DELIVERY_PREVIEW !== 'true') {
+    throw new ChatViewError(404,'CHAT_DELIVERY_DISABLED','Direct delivery receipts are unavailable.');
+  }
+  assertIdentity(identity,input);
+  const client = await pool.connect();
+  let begun = false, committing = false, discard = false;
+  try {
+    await client.query('BEGIN'); begun = true;
+    await client.query("SET LOCAL lock_timeout='5s'");
+    await client.query("SET LOCAL statement_timeout='15s'");
+    const recheck = await authorize(client,identity,input);
+    // authorize has already locked the room and caller membership. Only
+    // exact two-member ordinary direct rooms qualify; do not infer a peer
+    // from sender IDs or group shape. Other membership rows use SHARE only.
+    const { rows } = await client.query(`SELECT member.user_id,member.membership_instance_id,
+      u.company_id,COALESCE(u.is_active,TRUE) AS active
+      FROM chat_rooms r JOIN chat_room_members member ON member.room_id=r.id
+      LEFT JOIN users u ON u.id=member.user_id
+      WHERE r.id=$1 AND r.is_group=FALSE
+      ORDER BY member.user_id LIMIT 3 FOR SHARE OF member`,[input.roomId]);
+    const peer = rows.find(row=>row.user_id!==identity.userId);
+    if (rows.length!==2 || !rows.some(row=>row.user_id===identity.userId && row.membership_instance_id===input.membershipInstanceId)
+      || !peer || !peer.active || peer.company_id!==input.expectedCompanyId || !uuid(peer.membership_instance_id)) return deliveryStale();
+    const value = await work(client,{userId:peer.user_id,membershipId:peer.membership_instance_id});
+    recheck();
+    if (write) {
+      committing = true;
+      await client.query('COMMIT');
+    } else {
+      try { await client.query('ROLLBACK'); begun = false; }
+      catch { begun = false; discard = true; throw Error('Could not settle delivery read'); }
+      recheck();
+    }
+    return value;
+  } catch (error) {
+    if (committing) {
+      discard = true;
+      throw new ChatViewError(503,'CHAT_DELIVERY_UNCERTAIN','Delivery confirmation was lost. Retry only the same received message versions.');
+    }
+    if (begun) { try { await client.query('ROLLBACK'); } catch { discard = true; } }
+    else if (!discard && !(error instanceof ChatViewError)) discard = true;
+    throw error;
+  } finally { client.release(discard); }
+}
+
+const deliveryContext = (input: DeliveryScope) => ({ actorId:input.expectedActorId,companyId:input.expectedCompanyId,
+  roomId:input.roomId,membershipInstanceId:input.membershipInstanceId });
+
+export async function acknowledgeDirectDelivery(identity: ViewIdentity,input:ViewRequest) {
+  return directDeliveryTransaction(identity,input,async (client,peer) => {
+    const requested = [...input.messages].sort((a,b)=>a.id.localeCompare(b.id));
+    const messages = (await client.query(`SELECT id,view_version FROM chat_messages
+      WHERE room_id=$1 AND company_id=$2::uuid AND sender_id=$3::uuid AND id=ANY($4::uuid[])
+      ORDER BY id FOR SHARE`,[input.roomId,input.expectedCompanyId,peer.userId,requested.map(m=>m.id)])).rows;
+    if (messages.length!==requested.length || messages.some((m,i)=>m.id!==requested[i].id || m.view_version!==requested[i].viewVersion)) return deliveryStale();
+    await client.query(`INSERT INTO chat_direct_delivery_receipts(sender_membership_id,recipient_membership_id,message_id,delivery_version)
+      SELECT $1::uuid,$2::uuid,received.id,received.version FROM unnest($3::uuid[],$4::uuid[]) AS received(id,version)
+      ORDER BY received.id ON CONFLICT(sender_membership_id,recipient_membership_id,message_id) DO UPDATE
+        SET delivery_version=EXCLUDED.delivery_version
+      WHERE chat_direct_delivery_receipts.delivery_version IS DISTINCT FROM EXCLUDED.delivery_version`,
+      [peer.membershipId,input.membershipInstanceId,requested.map(m=>m.id),requested.map(m=>m.viewVersion)]);
+    return {success:true as const,scope:deliveryContext(input),acknowledgedIds:input.messages.map(m=>m.id)};
+  },true);
+}
+
+export async function readDirectDelivery(identity:ViewIdentity,input:ViewRequest) {
+  return directDeliveryTransaction(identity,input,async (client,peer) => {
+    // Positive evidence only. Missing rows do not mean a push failed or the
+    // recipient has not read it. Private view state never enters this query.
+    const { rows } = await client.query(`SELECT m.id FROM chat_messages m
+      JOIN unnest($6::uuid[],$7::uuid[]) AS requested(id,version) ON requested.id=m.id AND requested.version=m.view_version
+      JOIN chat_direct_delivery_receipts d ON d.message_id=m.id AND d.delivery_version=m.view_version
+        AND d.sender_membership_id=$4::uuid AND d.recipient_membership_id=$5::uuid
+      WHERE m.room_id=$1 AND m.company_id=$2::uuid AND m.sender_id=$3::uuid
+      ORDER BY m.id`,[input.roomId,input.expectedCompanyId,identity.userId,input.membershipInstanceId,peer.membershipId,input.messages.map(m=>m.id),input.messages.map(m=>m.viewVersion)]);
+    return {success:true as const,scope:deliveryContext(input),deliveredIds:rows.map(row=>row.id)};
+  },false);
+}
+
 export async function acknowledgeChatViews(identity: ViewIdentity, input: ViewRequest) {
   assertIdentity(identity, input);
   const client = await pool.connect();

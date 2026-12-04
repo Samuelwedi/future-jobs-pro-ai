@@ -37,8 +37,8 @@ CREATE TABLE chat_rooms(id text PRIMARY KEY,company_id uuid REFERENCES companies
 CREATE TABLE chat_room_members(room_id text REFERENCES chat_rooms(id) ON DELETE CASCADE,user_id uuid REFERENCES users(id),PRIMARY KEY(room_id,user_id));
 CREATE TABLE chat_attachments(id uuid PRIMARY KEY,room_id text,filename text,mime_type text,size_bytes integer,storage_public_id text,created_at timestamptz);
 CREATE TABLE chat_messages(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),sender_id uuid REFERENCES users(id),company_id uuid REFERENCES companies(id),message text,room_id text,attachment_id uuid,created_at timestamptz DEFAULT now());
-CREATE TABLE support_tickets(id text PRIMARY KEY,company_id uuid,user_id uuid);`);await require('../scripts/migrate-private-chat-views.cjs').migrate(db);await require('../scripts/migrate-chat-text-requests.cjs').migrate(db);service=load('services/chatViews.ts');const app=express();app.use(express.json());app.use('/api',load('middleware/trialMiddleware.ts').subscriptionGate);app.use('/api/chat',load('routes/chatRoutes.ts').default);server=http.createServer(app);await new Promise(r=>server.listen(0,'127.0.0.1',r));url=`http://127.0.0.1:${server.address().port}`;});
-beforeEach(async()=>{await queue;afterQuery=beforeConnect=fault=undefined;trace=[];released=[];emissions=0;process.env.COMPLIMENTARY_TESTER_IDENTITY='';await db.exec(`TRUNCATE chat_text_requests,chat_message_views,chat_messages,chat_attachments,chat_room_members,chat_rooms,support_tickets,users,companies CASCADE;
+CREATE TABLE support_tickets(id text PRIMARY KEY,company_id uuid,user_id uuid);`);await require('../scripts/migrate-private-chat-views.cjs').migrate(db);await require('../scripts/migrate-chat-text-requests.cjs').migrate(db);await db.exec(fs.readFileSync(path.join(root,'migrations/20261204_direct_chat_delivery.sql'),'utf8'));service=load('services/chatViews.ts');const app=express();app.use(express.json());app.use('/api',load('middleware/trialMiddleware.ts').subscriptionGate);app.use('/api/chat',load('routes/chatRoutes.ts').default);server=http.createServer(app);await new Promise(r=>server.listen(0,'127.0.0.1',r));url=`http://127.0.0.1:${server.address().port}`;});
+beforeEach(async()=>{await queue;afterQuery=beforeConnect=fault=undefined;trace=[];released=[];emissions=0;delete process.env.CHAT_DIRECT_DELIVERY_PREVIEW;process.env.COMPLIMENTARY_TESTER_IDENTITY='';await db.exec(`TRUNCATE chat_text_requests,chat_message_views,chat_messages,chat_attachments,chat_room_members,chat_rooms,support_tickets,users,companies CASCADE;
 INSERT INTO companies(id) VALUES('${company}'),('${other}');
 INSERT INTO users(id,company_id) VALUES('${alice}','${company}'),('${bob}','${company}'),('${eve}','${company}'),('${mallory}','${other}'),('${sponsor}','${company}');
 INSERT INTO chat_rooms(id,company_id) VALUES('direct','${company}'),('group','${company}'),('foreign','${other}'),('empty','${company}');
@@ -67,3 +67,89 @@ test('token and entitlement deadlines after message locks are rechecked before c
 test('lost COMMIT acknowledgement preserves private state and exact retry is safe',async()=>{const b=await input([await insert()]);afterQuery=async sql=>{if(sql==='COMMIT'){afterQuery=undefined;throw Error('Lost COMMIT acknowledgement');}};const uncertain=await post(b);assert.equal(uncertain.status,503);assert.equal(uncertain.data.code,'CHAT_VIEW_UNCERTAIN');assert.equal(released.at(-1),true);assert.equal(await countRows(),1);assert(!trace.some(q=>q.sql==='ROLLBACK'));assert.equal((await post(b)).status,200);assert.equal(await countRows(),1);assert.equal(emissions,0);});
 test('failed write rolls back and no receipt or peer-facing telemetry is emitted',async()=>{const b=await input([await insert()]);fault=sql=>sql.includes('INSERT INTO chat_message_views');const result=await post(b);assert.equal(result.status,503);assert.equal(await countRows(),0);assert(trace.some(q=>q.sql==='ROLLBACK'));assert.equal(emissions,0);assert.equal((await db.query('SELECT count(*)::int n FROM chat_text_requests')).rows[0].n,0);});
 test('support history stays unchanged and sender save responses include opaque version only',async()=>{await insert(20,bob,'support-ticket-one');const s=await history('support-ticket-one');assert.equal(s.status,200);assert.equal(s.data.viewContext,undefined);assert.equal(s.data.messages[0].view_version,undefined);const result=await request('/message-requests',{expectedActorId:alice,expectedCompanyId:company,requestKey:'private-view-save',roomId:'direct',message:'saved'});assert.equal(result.status,200);assert.match(result.data.message.view_version,/^[0-9a-f-]{36}$/);assert.equal(result.data.message.membership_instance_id,undefined);assert.equal(result.data.message.viewedAt,undefined);assert.equal(await countRows(),0);});
+
+const deliveryPost=(body,access=token(),room='direct')=>request(`/room/${room}/delivery-receipts`,body,access);
+async function deliveryLookup(messages, actor=bob, room='direct', overrides={}) {
+  const {expectedActorId,expectedCompanyId,membershipInstanceId}=await input(messages,room,actor);
+  return request(`/room/${room}/delivery-receipts?`+new URLSearchParams({expectedActorId,expectedCompanyId,membershipInstanceId,
+    messages:messages.map(m=>m.id+':'+m.view_version).join(','),...overrides}),undefined,token(actor));
+}
+const deliveryCount=async()=>Number((await db.query('SELECT count(*) AS n FROM chat_direct_delivery_receipts')).rows[0].n);
+
+test('delivery preview defaults off even after additive migration; sender and private history stay unchanged',async()=>{
+ const message=await insert(), body=await input([message]);
+ assert.equal((await deliveryPost(body)).status,404);
+ assert.equal((await deliveryLookup([message])).status,404);
+ assert.equal((await history()).status,200);
+ assert.equal(await countRows(),0);assert.equal(await deliveryCount(),0);
+ assert(!trace.some(op=>op.sql.includes('chat_direct_delivery_receipts')));
+});
+
+test('private read and GET history are not delivery; exact positive recipient ack is only visible to the sender',async()=>{
+ process.env.CHAT_DIRECT_DELIVERY_PREVIEW='true';
+ const message=await insert(), opposite=await insert(21,alice);
+ await history();await post(await input([message]));assert.equal(await countRows(),1);
+ const negative=await deliveryLookup([message]);assert.equal(negative.status,200);assert.deepEqual(negative.data.deliveredIds,[]);
+ const body=await input([message]);const first=await deliveryPost(body);
+ assert.equal(first.status,200);assert.equal(first.cache,'private, no-store');
+ assert.deepEqual(first.data.acknowledgedIds,[message.id]);assert.equal(first.data.viewContext,undefined);
+ assert.equal((await deliveryPost(body)).status,200);assert.equal(await deliveryCount(),1);
+ assert.equal(await countRows(),1);
+ const result=await deliveryLookup([message,opposite]);
+ assert.equal(result.cache,'private, no-store');assert.deepEqual(Object.keys(result.data),['success','scope','deliveredIds']);
+ assert.deepEqual(result.data.deliveredIds,[message.id]);assert.deepEqual((await deliveryLookup([{...message,view_version:uid(950)}])).data.deliveredIds,[]);assert.deepEqual((await deliveryLookup([message],alice)).data.deliveredIds,[]);
+ assert.equal(emissions,0);
+});
+
+test('invalid content, actor, duplicates, groups, support and legacy ambiguous direct memberships never write delivery',async()=>{
+ process.env.CHAT_DIRECT_DELIVERY_PREVIEW='true';
+ const message=await insert(), self=await insert(21,alice), body=await input([message]);
+ for(const otherMessage of [self,{...message,id:uid(988)},{...message,id:uid(989)}]) {
+   assert.equal((await deliveryPost(await input([message,otherMessage]))).status,409);
+ }
+ assert.equal((await deliveryPost({...body,messages:[body.messages[0],body.messages[0]]})).status,400);
+ assert.equal((await deliveryPost(body,token(bob))).status,403);
+ assert.equal((await deliveryPost(body,token(),'support-ticket-one')).status,400);
+ assert.equal((await deliveryLookup([message,message])).status,400);
+ await db.exec("UPDATE chat_rooms SET is_group=TRUE WHERE id='group'");
+ const groupMessage=await insert(23,bob,'group');
+ assert.equal((await deliveryPost(await input([groupMessage],'group'),token(),'group')).status,409);
+ await db.query("INSERT INTO chat_room_members(room_id,user_id) VALUES('direct',$1)",[eve]);
+ assert.equal((await deliveryPost(body)).status,409);
+ assert.equal((await deliveryLookup([message])).status,409);
+ assert.equal(await countRows(),0);assert.equal(await deliveryCount(),0);
+});
+
+test('content edit, delete and either membership replacement retire old delivery evidence',async()=>{
+ process.env.CHAT_DIRECT_DELIVERY_PREVIEW='true';
+ const prior=await insert(), body=await input([prior]);
+ assert.equal((await deliveryPost(body)).status,200);
+ await db.query("UPDATE chat_messages SET message='edited proof' WHERE id=$1",[prior.id]);
+ assert.deepEqual((await deliveryLookup([prior])).data.deliveredIds,[]);
+ assert.equal((await deliveryPost(body)).status,409);
+ const updated=(await db.query('SELECT * FROM chat_messages WHERE id=$1',[prior.id])).rows[0];
+ assert.equal((await deliveryPost(await input([updated]))).status,200);
+ for(const id of [bob,alice]) {
+   await db.query("DELETE FROM chat_room_members WHERE room_id='direct' AND user_id=$1",[id]);
+   await db.query("INSERT INTO chat_room_members(room_id,user_id) VALUES('direct',$1)",[id]);
+   assert.deepEqual((await deliveryLookup([updated])).data.deliveredIds,[]);
+   assert.equal(await deliveryCount(),0);
+   assert.equal((await deliveryPost(await input([updated]))).status,200);
+ }
+ assert.equal((await deliveryPost(body)).status,409);
+ await db.query("DELETE FROM chat_messages WHERE id=$1",[updated.id]);
+ assert.equal(await deliveryCount(),0);
+});
+
+test('delivery write rolls back on a database failure and exact retry is safe after ambiguous commit',async()=>{
+ process.env.CHAT_DIRECT_DELIVERY_PREVIEW='true';
+ const message=await insert(),body=await input([message]);
+ fault=sql=>sql.includes('INSERT INTO chat_direct_delivery_receipts');
+ assert.equal((await deliveryPost(body)).status,503);assert.equal(await deliveryCount(),0);
+ fault=null;
+ afterQuery=async sql=>{if(sql==='COMMIT'){afterQuery=undefined;throw Error('Lost COMMIT acknowledgement');}};
+ const uncertain=await deliveryPost(body);assert.equal(uncertain.status,503);assert.equal(uncertain.data.code,'CHAT_DELIVERY_UNCERTAIN');
+ assert.equal(released.at(-1),true);
+ assert.equal((await deliveryPost(body)).status,200);assert.equal(await deliveryCount(),1);
+ assert.equal(emissions,0);
+});

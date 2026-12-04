@@ -1,5 +1,5 @@
 import { authorizeChatMedia, readChatMediaPolicy, chatMediaFailure, ChatMediaAccessError, ChatMediaIdentity } from '../services/chatMediaAuthorization';
-import { parseViewStateQuery, parseViewRequest, readChatViewState, acknowledgeChatViews, chatViewFailure } from '../services/chatViews';
+import { parseViewStateQuery, parseViewRequest, readChatViewState, acknowledgeChatViews, chatViewFailure, acknowledgeDirectDelivery, parseDeliveryLookup, readDirectDelivery } from '../services/chatViews';
 import { hasTextRequestKey, parseTextRequest, parseTextStatus, saveKeyedText, readTextRequest, textRequestFailure } from '../services/chatTextReceipts';
 import { emitAuthorizedRoom } from '../services/socketAuthorization';
 import { verifyToken } from '../utils/auth';
@@ -175,6 +175,29 @@ router.post('/room/:roomId/views', async (req: Request, res: Response) => {
       claimedCompanyId: decoded.companyId || null, expiresAt: decoded.exp, notBefore: decoded.nbf }, input));
   } catch (error) { const failure = chatViewFailure(error); return res.status(failure.status).json(failure.body); }
 });
+
+// Separate, default-off sender delivery preview. Never expose private views
+// and never infer delivery from sending, sockets, or the HTTP history read.
+const directDelivery = (write:boolean) => async (req:Request,res:Response) => {
+  res.set('Cache-Control','private, no-store');
+  if (process.env.CHAT_DIRECT_DELIVERY_PREVIEW !== 'true') {
+    return res.status(404).json({success:false,code:'CHAT_DELIVERY_DISABLED'});
+  }
+  try {
+    const decoded = verifyToken(req);
+    const identity = {userId:decoded.id,requestCompanyId:res.locals.subscriptionActor?.companyId || decoded.companyId || null,
+      claimedCompanyId:decoded.companyId || null,expiresAt:decoded.exp,notBefore:decoded.nbf};
+    const value = write ? await acknowledgeDirectDelivery(identity,parseViewRequest(req.params.roomId,req.body))
+      : await readDirectDelivery(identity,parseDeliveryLookup(req.params.roomId,req.query));
+    return res.json(value);
+  } catch(error) {
+    const failure = chatViewFailure(error);
+    if (failure.body.code==='CHAT_VIEW_UNAVAILABLE') return res.status(503).json({success:false,code:'CHAT_DELIVERY_UNAVAILABLE'});
+    return res.status(failure.status).json(failure.body);
+  }
+};
+router.get('/room/:roomId/delivery-receipts',directDelivery(false));
+router.post('/room/:roomId/delivery-receipts',directDelivery(true));
 
 // Both history aliases share validation, authorization, ordering and cursors.
 async function roomHistory(req: Request, res: Response) {
