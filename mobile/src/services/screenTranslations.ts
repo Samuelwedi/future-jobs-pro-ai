@@ -1,5 +1,13 @@
 // English source copy is the key; route names and user content are never translated.
 export const screenCopy: Record<string, [string, string]> = {
+  "(you)": ["(tú)", "(vous)"],
+  "Refresh members": ["Actualizar miembros", "Actualiser les membres"],
+  "Group member": ["Miembro del grupo", "Membre du groupe"],
+  "Showing the first 101 members.": ["Se muestran los primeros 101 miembros.", "Les 101 premiers membres sont affichés."],
+  "Retry loading group members": ["Volver a cargar los miembros del grupo", "Réessayer de charger les membres du groupe"],
+  "Group members could not be loaded.": ["No se pudieron cargar los miembros del grupo.", "Impossible de charger les membres du groupe."],
+  "Loading group members…": ["Cargando miembros del grupo…", "Chargement des membres du groupe…"],
+  "Group members": ["Miembros del grupo", "Membres du groupe"],
   "Display name": ["Nombre visible", "Nom affiché"],
   "Use a different name in supported areas such as chat. Your payroll and account names stay the same.": ["Usa un nombre distinto en áreas compatibles, como el chat. Tu nombre de cuenta y de nómina no cambia.", "Utilisez un autre nom dans les sections compatibles, comme la messagerie. Vos noms de compte et de paie restent inchangés."],
   "Current display name: {name}": ["Nombre visible actual: {name}", "Nom affiché actuel : {name}"],

@@ -119,6 +119,7 @@ test('private chat attachments, room photos, and effective profile rates',async(
     assert.deepEqual(await roomPresentations(),['Test User','https://example.invalid/avatar.jpg']);
     assert.equal((await request(identityUrl(),boss)).status,404);
     assert.equal((await readSenderCapability()).senderPresentationAvailable,undefined);
+    assert.equal((await readSenderCapability()).groupMemberPresentationAvailable,undefined);
     process.env.DISPLAY_PROFILE_ENABLED='true';
     assert.equal((await request(identityUrl(),boss)).status,404);
     assert.equal((await readSenderCapability()).senderPresentationAvailable,undefined);
@@ -168,6 +169,7 @@ test('private chat attachments, room photos, and effective profile rates',async(
     assert.equal((await request(rosterUrl('group-test',{extra:'true'}),boss)).status,400);
     const capability=await readSenderCapability();
     assert.equal(capability.senderPresentationAvailable,true);
+    assert.equal(capability.groupMemberPresentationAvailable,true);
     assert.equal(capability.viewContext.membershipInstanceId,membership);
     assert.equal((await readSenderCapability('/api/chat/messages/group-test?limit=2')).senderPresentationAvailable,undefined);
     await query("DELETE FROM chat_room_members WHERE room_id='group-test' AND user_id=$1",[foreign]);

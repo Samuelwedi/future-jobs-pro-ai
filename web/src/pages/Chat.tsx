@@ -13,6 +13,7 @@ import { chatOwnerKey, openChatSession, readChatOwner, type ChatOwner } from '..
 import { createHistoryController, createHistoryState, historyView, mergeHistoryRows, type HistoryView } from '../services/chatHistory';
 import { createPrivateViewObserver, parseViewHistory, privateViewLabel, PRIVATE_VIEW_HISTORY_NOTE, type ViewCount } from '../services/chatViews';
 import { createWebSenderPresentation, webSenderIds, type ChatSenderRows } from '../services/chatSenderPresentation';
+import { createGroupRoster, type RosterState } from '../services/chatGroupRoster';
 import { browserTextStore } from '../services/chatTextQueue';
 import { createTextRecord, validTextReceipt, type TextRecord, type TextRows } from '../services/chatTextOutbox';
 import { readTextAuthorization } from '../services/chatTextTransport';
@@ -121,6 +122,11 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
     setAppearanceError(!saved);
   };
   const sessionRef = useRef<ChatSession | null>(null);
+  const rosterRef = useRef<ReturnType<typeof createGroupRoster> | null>(null);
+  const [rosterAccess, setRosterAccess] = useState<ChatSession | null>(null);
+  const [rosterSnapshot, setRosterSnapshot] = useState<{ session: ChatSession; value: RosterState } | null>(null);
+  const showRoster = roomId && rosterAccess?.isCurrent() && rosterAccess === sessionRef.current;
+  const roster = showRoster && rosterSnapshot?.session === rosterAccess ? rosterSnapshot.value : null;
   const sendLock = useRef<SendAttempt | null>(null);
   const mediaLock = useRef<ChatSession | null>(null);
   const draft = useRef({ text: '', revision: 0 });
@@ -262,7 +268,10 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
       publish: rows => setSenderSnapshot(rows ? { session, rows } : null),
     });
     senderController.current = sender;
-    const clearSender = () => sender?.accept(null);
+    const groupRoster = isSupport ? null : createGroupRoster(session,
+      value => setRosterSnapshot(value ? {session,value} : null), value => setRosterAccess(value ? session : null));
+    rosterRef.current = groupRoster;
+    const clearSender = () => { sender?.accept(null); groupRoster?.accept(null); };
     if (sender) window.addEventListener('chat-views-unsupported', clearSender);
     const historyController = createHistoryController<Message>(historyState.current, {
       readMessages: query => session.readMessages({ ...query, views: !isSupport }),
@@ -272,6 +281,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
         const next = parseViewHistory(data, user, roomId);
         if (next && replacePrivateMembership(next.membershipInstanceId)) { clearSender(); return false; }
         sender?.accept(data.senderPresentationAvailable === true ? next : null);
+        groupRoster?.accept(data.groupMemberPresentationAvailable === true ? next : null);
         viewsRef.current?.acceptHistory(data);
         return true;
       },
@@ -343,7 +353,8 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
     return () => {
       active = false;
       historyController.dispose();
-      sender?.dispose();
+      sender?.dispose(); groupRoster?.dispose();
+      if (rosterRef.current === groupRoster) rosterRef.current = null;
       if (sender) window.removeEventListener('chat-views-unsupported', clearSender);
       if (senderController.current === sender) senderController.current = null;
       if (historyRef.current === historyController) historyRef.current = null;
@@ -595,9 +606,27 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
         </IconButton>
         <Avatar src={room?.is_group?room.avatar_url:room?.other_user_avatar} sx={{ bgcolor: '#00D4FF', color: '#071018', width: 38, height: 38, ml: 1 }}><ForumOutlined fontSize="small" /></Avatar>
         <Box ml={1.5}><Typography variant="h6" sx={{ color: '#FFF', lineHeight: 1.2 }}>{headerTitle}</Typography><Typography variant="caption" sx={{ color: connected ? '#58D68D' : '#7D8FA2' }}>{connected ? 'Connected' : 'Reconnecting…'}</Typography></Box>
+        {showRoster && room?.is_group === true && <Button sx={{ml:1,color:'#67E8F9'}} aria-expanded={!!roster}
+          onClick={() => roster ? rosterRef.current?.close() : rosterRef.current?.read()}>Group members</Button>}
         {room?.can_edit_photo && <Button component="label" disabled={!ready || uploading || mediaUncertain} sx={{ml:'auto',color:'#67E8F9'}} startIcon={<AddAPhoto />}>Group photo<input hidden type="file" onClick={beginChooser} ref={element => { if (element) element.oncancel = endChooser; }} accept="image/jpeg,image/png,image/webp" onChange={e=>{endChooser();const file=e.target.files?.[0];if(file)selectFile(file,true);e.target.value='';}} /></Button>}
       </Box>
 
+      {roster && room?.is_group === true && <Box component="section" aria-label="Group members" sx={{px:2,py:1,color:'#E4F0F8'}}>
+        {roster.kind === 'loading' ? <Typography role="status">Loading group members…</Typography>
+          : roster.kind === 'unavailable' ? <Alert severity="warning">Group members could not be loaded.
+            <Button onClick={() => rosterRef.current?.read()}>Retry</Button></Alert>
+          : <>
+            {roster.roster.capped && <Typography variant="caption">Showing the first 101 members.</Typography>}
+            <Box component="ul" sx={{maxHeight:170,overflowY:'auto',m:0,p:0,listStyle:'none'}}>
+              {roster.roster.members.map(member => <Box component="li" key={member.userId}
+                sx={{display:'flex',alignItems:'center',gap:1,py:0.5,overflowWrap:'anywhere'}}>
+                <Avatar alt="" src={member.avatarUrl ?? undefined} sx={{width:30,height:30}} />
+                <span>{member.displayName || 'Group member'}{member.userId === user.id ? ' (you)' : ''}</span>
+              </Box>)}
+            </Box>
+            <Button size="small" sx={{color:'#67E8F9'}} onClick={() => rosterRef.current?.read()}>Refresh members</Button>
+          </>}
+      </Box>}
       {ready && <Box sx={{ px: 2, py: 0.5 }}>
         <Button size="small" sx={{color: palette.accent}} aria-expanded={appearanceOpen}
           onClick={() => setAppearanceOpen(open => !open)}>Chat appearance (this browser)</Button>

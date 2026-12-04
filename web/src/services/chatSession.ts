@@ -96,7 +96,7 @@ function viewCountsPath(owner: ChatOwner) {
 
 function withoutViewMetadata(data: any): any {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return data;
-  const { viewContext: _context, senderPresentationAvailable: _presentations, ...legacy } = data;
+  const { viewContext: _context, senderPresentationAvailable: _presentations, groupMemberPresentationAvailable: _roster, ...legacy } = data;
   if (Array.isArray(legacy.messages)) legacy.messages = legacy.messages.map((row: any) => {
     if (!row || typeof row !== 'object' || Array.isArray(row)) return row;
     const { view_version: _version, ...message } = row;
@@ -152,6 +152,15 @@ export function openChatSession(roomId: string, owner: ChatOwner, viewCurrent: (
       const params = `expectedActorId=${encodeURIComponent(owner.id)}&expectedCompanyId=${encodeURIComponent(owner.companyId)}`
         + `&membershipInstanceId=${encodeURIComponent(context.membershipInstanceId)}&senderIds=${encodeURIComponent(ids.join(','))}`;
       return request(`${base}/sender-presentations?${params}`, { redirect: 'error' }, 'read', false, privateGuard(guard));
+    },
+    readGroupMembers: (context: ViewContext, guard: () => boolean) => {
+      if (context.actorId !== owner.id || context.companyId !== owner.companyId || context.roomId !== roomId
+        || roomId.startsWith('support-ticket-') || !viewsSupported) {
+        return Promise.reject(chatError('CHAT_PRESENTATION_PAUSED', 'Group members are unavailable.'));
+      }
+      const params = new URLSearchParams({expectedActorId:owner.id,expectedCompanyId:owner.companyId,
+        membershipInstanceId:context.membershipInstanceId});
+      return request(`${base}/member-presentations?${params}`, {redirect:'error',cache:'no-store'}, 'read', false, privateGuard(guard));
     },
     readRoom: () => request(`${base}/details`),
     // Explicit legacy support behavior only. Ordinary text must use the durable

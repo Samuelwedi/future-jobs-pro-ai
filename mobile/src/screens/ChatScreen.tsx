@@ -15,6 +15,7 @@ import { chatTextOutbox } from '../services/chatTextOutbox';
 import { createChatTextIntent, ChatTextIntent, ChatTextRecord, ChatTextSnapshot, validChatTextReceipt } from '../services/chatTextOutboxStore';
 import { useChatSenderPresentation } from '../hooks/useChatSenderPresentation';
 import { senderPresentationScope } from '../utils/chatSenderPresentation';
+import { createGroupRoster, type RosterState } from '../utils/chatGroupRoster';
 import { useChatViews } from '../hooks/useChatViews';
 import { MaterialIcons } from '@expo/vector-icons';
 
@@ -151,11 +152,16 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
   const scrollAfterLayout = useRef(false);
   const historyRef = useRef<ReturnType<typeof createChatHistory> | null>(null);
   const [history, setHistory] = useState(emptyHistoryView);
+  const rosterRef = useRef<ReturnType<typeof createGroupRoster> | null>(null);
+  const [rosterAccess, setRosterAccess] = useState<ChatSession | null>(null);
+  const [rosterSnapshot, setRosterSnapshot] = useState<{ session: ChatSession; value: RosterState } | null>(null);
+  const showRoster = AppState.currentState === 'active' && rosterAccess?.isCurrent() && rosterAccess === sessionRef.current;
+  const roster = showRoster && rosterSnapshot?.session === rosterAccess ? rosterSnapshot.value : null;
   const senderPresentation = useChatSenderPresentation(messages, user.id, isCurrent, () => sessionRef.current);
   const views = useChatViews({ owner: user, roomId, current: () => isCurrent() && !denied.current,
     session: () => sessionRef.current, rows: messages,
     denied: () => {
-      denied.current = true; senderPresentation.accept(null); setMessages([]); setRoom(null); setOutbox({ records: [], problems: [] });
+      denied.current = true; rosterRef.current?.accept(null); senderPresentation.accept(null); setMessages([]); setRoom(null); setOutbox({ records: [], problems: [] });
       setReady(false); historyRef.current?.dispose(); socketRef.current?.disconnect();
       setError(t('Conversation access is no longer available. Return to conversations to check access.'));
     },
@@ -202,6 +208,11 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
         const historyCurrent = (requestedGeneration: HistoryGeneration) => socketCurrent()
           && (requestedGeneration === 'initial' || requestedGeneration === generation);
         const ordinary = !roomId.startsWith('support-ticket-');
+        const groupRoster = ordinary ? createGroupRoster({
+          isCurrent: () => socketCurrent() && AppState.currentState === 'active',
+          readGroupMembers: session.readGroupMembers,
+        }, value => setRosterSnapshot(value ? {session,value} : null), value => setRosterAccess(value ? session : null)) : null;
+        rosterRef.current = groupRoster;
         let shownKind: 'unknown' | 'direct' | 'other' = 'unknown';
         let foreground = AppState.currentState === 'active';
         let visit = 0;
@@ -235,13 +246,19 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
           foreground = next;
           visit++;
           if (next) refreshRoom(shownKind === 'unknown');
+          else groupRoster?.close();
         });
-        disposeRoomRefresh = () => appState.remove();
+        disposeRoomRefresh = () => {
+          appState.remove(); groupRoster?.dispose();
+          if (rosterRef.current === groupRoster) rosterRef.current = null;
+        };
         const historyController = createChatHistory({
           read: (page, requestCurrent) => session.readMessages({ ...page, views: !roomId.startsWith('support-ticket-') }, requestCurrent),
           accepted: data => {
             const changed = views.history(data) === true;
-            senderPresentation.accept(senderPresentationScope(data, user, roomId));
+            const presentation = senderPresentationScope(data, user, roomId);
+            senderPresentation.accept(presentation);
+            groupRoster?.accept(!changed && data?.groupMemberPresentationAvailable === true ? presentation : null);
             if (changed) {
               roomScopeRevision.current++;
               visit++; shownKind = 'unknown';
@@ -547,6 +564,32 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
         {headerAvatar?<Image source={{uri:headerAvatar}} style={{width:40,height:40,borderRadius:20}}/>:null}
         {room?.can_edit_photo && <TouchableOpacity accessibilityRole="button" accessibilityLabel={t("Change group photo")} disabled={!ready || uploading || mediaUncertain} onPress={() => void chooseAttachment('photo')}><MaterialIcons name="add-a-photo" size={24} color="#67E8F9" /></TouchableOpacity>}
       </View>
+      {showRoster && room?.is_group === true && <View style={styles.appearancePanel}>
+        <TouchableOpacity accessibilityRole="button" accessibilityState={{expanded:!!roster}} style={styles.appearanceButton}
+          onPress={() => roster ? rosterRef.current?.close() : rosterRef.current?.read()}>
+          <Text style={styles.historyText}>{t('Group members')}</Text>
+        </TouchableOpacity>
+        {roster?.kind === 'loading' && <ActivityIndicator accessibilityLabel={t('Loading group members…')} color="#67E8F9" />}
+        {roster?.kind === 'unavailable' && <>
+          <Text accessibilityLiveRegion="polite" style={styles.status}>{t('Group members could not be loaded.')}</Text>
+          <TouchableOpacity accessibilityRole="button" style={styles.appearanceButton} onPress={() => rosterRef.current?.read()}>
+            <Text style={styles.historyText}>{t('Retry loading group members')}</Text>
+          </TouchableOpacity>
+        </>}
+        {roster?.kind === 'ready' && <>
+          {roster.roster.capped && <Text style={styles.status}>{t('Showing the first 101 members.')}</Text>}
+          <ScrollView style={{maxHeight:164}} keyboardShouldPersistTaps="handled">
+            {roster.roster.members.map(member => <View key={member.userId} style={{flexDirection:'row',alignItems:'center',gap:8,minHeight:36}}>
+              {member.avatarUrl ? <Image accessible={false} source={{uri:member.avatarUrl}} style={{width:28,height:28,borderRadius:14}} />
+                : <MaterialIcons name="person" size={26} color="#ACBDCC" />}
+              <Text style={[styles.historyText,{flexShrink:1}]}>{member.displayName || t('Group member')}{member.userId === user.id ? ' ' + t('(you)') : ''}</Text>
+            </View>)}
+          </ScrollView>
+          <TouchableOpacity accessibilityRole="button" style={styles.appearanceButton} onPress={() => rosterRef.current?.read()}>
+            <Text style={styles.historyText}>{t('Refresh members')}</Text>
+          </TouchableOpacity>
+        </>}
+      </View>}
       {ready && <View style={styles.appearancePanel}>
         <TouchableOpacity accessibilityRole="button" accessibilityState={{expanded: appearanceOpen}}
           onPress={() => setAppearanceOpen(open => !open)} style={styles.appearanceButton}>

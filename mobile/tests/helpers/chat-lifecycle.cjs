@@ -39,6 +39,8 @@ function fixture() {
     flatListRef: { current: { scrollToEnd: () => events.push(['scroll']) } },
     historyRef: { current: null }, nearBottom: { current: true }, scrollAfterLayout: { current: false }, createChatHistory,
     senderPresentation: { accept() {} }, senderPresentationScope: () => null,
+    rosterRef:{current:null}, setRosterAccess(){}, setRosterSnapshot(){},
+    createGroupRoster:()=>({accept(){},close(){},dispose(){}}),
     auth: true, scope: true, sessionCurrent: true, t: value => value, WS_URL: 'https://example.test',
     messages: [], error: '', connected: false, ready: false, room: null };
   c.isCurrent = () => c.mounted.current && c.auth && c.scope;
@@ -76,7 +78,7 @@ function fixture() {
   const cleanup = evaluate(`result = ${effect.getText(ast)}`, c)();
   const fire = (name, ...args) => { assert.ok(listeners.has(name), `missing ${name}`); listeners.get(name)(...args); };
   return { c, reads, joins, events, listeners, socket, session, open, room, roomReads, cleanup, fire,
-    foreground(state) { appStateListener?.(state); },
+    foreground(state) { c.AppState.currentState=state; appStateListener?.(state); },
     get maxInFlight() { return maxInFlight; }, get disconnects() { return disconnects; }, get sockets() { return sockets; },
     async start() { open.resolve(session); await settle(); },
     async join() { fire('connect'); joins.at(-1)({ success: true }); await settle(); },
