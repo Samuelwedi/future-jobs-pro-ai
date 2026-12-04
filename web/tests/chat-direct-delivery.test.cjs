@@ -27,6 +27,26 @@ test('only authenticated accepted text rows send positive acknowledgements; no a
  f.controller.accept(scope,[pair(20),own(22)]);assert.equal(f.calls[2].write,false,'successful same version not re-acknowledged');
  f.calls[2].resolve(response(f.calls[2],[]));await tick();assert.equal(f.updates.at(-1).size,0);
 });
+for (const count of [101, 200]) test(`repeated unchanged history drains all ${count} incoming texts within the request cap`,async()=>{
+ const f=fixture(),rows=Array.from({length:count},(_,i)=>pair(100+i));
+ const expected=rows.map(row=>row.id).sort(),writes=[];
+ for (const size of [100,count-100]) {
+  const index=f.calls.length;
+  f.controller.accept(scope,rows);
+  assert.equal(f.calls.length,index+1,'unacknowledged older rows still get a batch on the next poll');
+  const call=f.calls[index];
+  assert.equal(call.write,true);
+  assert.equal(call.rows.length,size);
+  for (const {id,viewVersion} of call.rows) {
+   assert.equal(viewVersion,rows.find(row=>row.id===id)?.view_version);
+   writes.push(id);
+  }
+  call.resolve(response(call));await tick();
+ }
+ f.controller.accept(scope,rows);await tick();
+ assert.equal(f.calls.length,2,'no new writes after both exact batches succeed');
+ assert.deepEqual(writes.sort(),expected);
+});
 test('failed acknowledgements are not claimed, malformed peer statuses are never displayed',async()=>{
  const f=fixture();f.controller.accept(scope,[pair(20),own(22)]);
  f.calls[0].reject(Error('response lost'));await tick();

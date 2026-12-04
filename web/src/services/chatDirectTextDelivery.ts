@@ -63,7 +63,8 @@ export function createWebDirectTextDelivery(session:Session,
           || !uuid(row.id) || !uuid(row.view_version) || !uuid(row.sender_id)) continue;
         (row.sender_id===scope.actorId ? outgoing : incoming).push({id:row.id,viewVersion:row.view_version});
       }
-      queued={scope,incoming:incoming.slice(-100),outgoing:outgoing.slice(-50)};
+      // Keep the full accepted page; cap writes only after skipping exact versions already acked.
+      queued={scope,incoming,outgoing:outgoing.slice(-50)};
       void drain();
     },
     dispose() { stopped=true; scope=null; queued=null; acked.clear(); delivered.clear(); },
