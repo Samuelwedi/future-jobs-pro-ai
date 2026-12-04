@@ -165,7 +165,7 @@ export async function acknowledgeDirectDelivery(identity: ViewIdentity,input:Vie
   return directDeliveryTransaction(identity,input,async (client,peer) => {
     const requested = [...input.messages].sort((a,b)=>a.id.localeCompare(b.id));
     const messages = (await client.query(`SELECT id,view_version FROM chat_messages
-      WHERE room_id=$1 AND company_id=$2::uuid AND sender_id=$3::uuid AND id=ANY($4::uuid[])
+      WHERE room_id=$1 AND company_id=$2::uuid AND sender_id=$3::uuid AND attachment_id IS NULL AND id=ANY($4::uuid[])
       ORDER BY id FOR SHARE`,[input.roomId,input.expectedCompanyId,peer.userId,requested.map(m=>m.id)])).rows;
     if (messages.length!==requested.length || messages.some((m,i)=>m.id!==requested[i].id || m.view_version!==requested[i].viewVersion)) return deliveryStale();
     await client.query(`INSERT INTO chat_direct_delivery_receipts(sender_membership_id,recipient_membership_id,message_id,delivery_version)
@@ -186,7 +186,7 @@ export async function readDirectDelivery(identity:ViewIdentity,input:ViewRequest
       JOIN unnest($6::uuid[],$7::uuid[]) AS requested(id,version) ON requested.id=m.id AND requested.version=m.view_version
       JOIN chat_direct_delivery_receipts d ON d.message_id=m.id AND d.delivery_version=m.view_version
         AND d.sender_membership_id=$4::uuid AND d.recipient_membership_id=$5::uuid
-      WHERE m.room_id=$1 AND m.company_id=$2::uuid AND m.sender_id=$3::uuid
+      WHERE m.room_id=$1 AND m.company_id=$2::uuid AND m.sender_id=$3::uuid AND m.attachment_id IS NULL
       ORDER BY m.id`,[input.roomId,input.expectedCompanyId,identity.userId,input.membershipInstanceId,peer.membershipId,input.messages.map(m=>m.id),input.messages.map(m=>m.viewVersion)]);
     return {success:true as const,scope:deliveryContext(input),deliveredIds:rows.map(row=>row.id)};
   },false);

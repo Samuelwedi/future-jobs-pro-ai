@@ -96,7 +96,7 @@ function viewCountsPath(owner: ChatOwner) {
 
 function withoutViewMetadata(data: any): any {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return data;
-  const { viewContext: _context, senderPresentationAvailable: _presentations, groupMemberPresentationAvailable: _roster, ...legacy } = data;
+  const { viewContext: _context, senderPresentationAvailable: _presentations, groupMemberPresentationAvailable: _roster, directTextDeliveryAvailable: _delivery, ...legacy } = data;
   if (Array.isArray(legacy.messages)) legacy.messages = legacy.messages.map((row: any) => {
     if (!row || typeof row !== 'object' || Array.isArray(row)) return row;
     const { view_version: _version, ...message } = row;
@@ -161,6 +161,16 @@ export function openChatSession(roomId: string, owner: ChatOwner, viewCurrent: (
       const params = new URLSearchParams({expectedActorId:owner.id,expectedCompanyId:owner.companyId,
         membershipInstanceId:context.membershipInstanceId});
       return request(`${base}/member-presentations?${params}`, {redirect:'error',cache:'no-store'}, 'read', false, privateGuard(guard));
+    },
+    directTextDelivery: (context: ViewContext, messages: readonly {id:string;viewVersion:string}[], write: boolean, guard: () => boolean) => {
+      if (context.actorId !== owner.id || context.companyId !== owner.companyId || context.roomId !== roomId
+        || roomId.startsWith('support-ticket-') || !viewsSupported || !messages.length || messages.length > (write ? 100 : 50)) return unavailable();
+      const scope = {expectedActorId:owner.id,expectedCompanyId:owner.companyId,membershipInstanceId:context.membershipInstanceId};
+      const path = `${base}/delivery-receipts`;
+      if (write) return request(path, {method:'POST',redirect:'error',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({...scope,messages})}, 'views', false, privateGuard(guard));
+      const pairs = messages.map(row=>`${row.id}:${row.viewVersion}`).join(',');
+      return request(`${path}?${new URLSearchParams({...scope,messages:pairs})}`, {redirect:'error'}, 'read', false, privateGuard(guard));
     },
     readRoom: () => request(`${base}/details`),
     // Explicit legacy support behavior only. Ordinary text must use the durable

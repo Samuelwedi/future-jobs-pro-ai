@@ -141,6 +141,24 @@ test('content edit, delete and either membership replacement retire old delivery
  assert.equal(await deliveryCount(),0);
 });
 
+test('direct text capability needs opt-in history, migration and an exact two-member topology; media metadata cannot be confirmed',async()=>{
+ process.env.CHAT_DIRECT_DELIVERY_PREVIEW='true';
+ const message=await insert();
+ assert.equal((await history()).data.directTextDeliveryAvailable,true);
+ assert.equal((await history('direct','limit=200')).data.directTextDeliveryAvailable,undefined);
+ await db.exec("UPDATE chat_rooms SET is_group=TRUE WHERE id='group'");
+ assert.equal((await history('group')).data.directTextDeliveryAvailable,undefined);
+ assert.equal((await history('empty')).data.directTextDeliveryAvailable,undefined);
+ const attachment=uid(387);
+ await db.query("INSERT INTO chat_attachments(id,room_id) VALUES($1,'direct')",[attachment]);
+ await db.query("UPDATE chat_messages SET attachment_id=$1 WHERE id=$2",[attachment,message.id]);
+ const current=(await db.query('SELECT * FROM chat_messages WHERE id=$1',[message.id])).rows[0];
+ assert.equal((await deliveryPost(await input([current]))).status,409);
+ assert.equal(await deliveryCount(),0);
+ await db.exec('ALTER TABLE chat_direct_delivery_receipts RENAME TO delivery_migration_missing');
+ try { assert.equal((await history()).data.directTextDeliveryAvailable,undefined); }
+ finally { await db.exec('ALTER TABLE delivery_migration_missing RENAME TO chat_direct_delivery_receipts'); }
+});
 test('delivery write rolls back on a database failure and exact retry is safe after ambiguous commit',async()=>{
  process.env.CHAT_DIRECT_DELIVERY_PREVIEW='true';
  const message=await insert(),body=await input([message]);

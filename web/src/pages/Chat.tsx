@@ -13,6 +13,7 @@ import { chatOwnerKey, openChatSession, readChatOwner, type ChatOwner } from '..
 import { createHistoryController, createHistoryState, historyView, mergeHistoryRows, type HistoryView } from '../services/chatHistory';
 import { createPrivateViewObserver, parseViewHistory, privateViewLabel, PRIVATE_VIEW_HISTORY_NOTE, type ViewCount } from '../services/chatViews';
 import { createWebSenderPresentation, webSenderIds, type ChatSenderRows } from '../services/chatSenderPresentation';
+import { createWebDirectTextDelivery } from '../services/chatDirectTextDelivery';
 import { createGroupRoster, type RosterState } from '../services/chatGroupRoster';
 import { browserTextStore } from '../services/chatTextQueue';
 import { createTextRecord, validTextReceipt, type TextRecord, type TextRows } from '../services/chatTextOutbox';
@@ -122,6 +123,10 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
     setAppearanceError(!saved);
   };
   const sessionRef = useRef<ChatSession | null>(null);
+  const [deliveryReady,setDeliveryReady] = useState<ChatSession|null>(null);
+  const [deliverySnapshot,setDeliverySnapshot] = useState<{session:ChatSession;rows:ReadonlyMap<string,string>}|null>(null);
+  const currentDelivery = deliverySnapshot?.session === sessionRef.current && deliverySnapshot.session.isCurrent()
+    ? deliverySnapshot.rows : null;
   const rosterRef = useRef<ReturnType<typeof createGroupRoster> | null>(null);
   const [rosterAccess, setRosterAccess] = useState<ChatSession | null>(null);
   const [rosterSnapshot, setRosterSnapshot] = useState<{ session: ChatSession; value: RosterState } | null>(null);
@@ -271,7 +276,9 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
     const groupRoster = isSupport ? null : createGroupRoster(session,
       value => setRosterSnapshot(value ? {session,value} : null), value => setRosterAccess(value ? session : null));
     rosterRef.current = groupRoster;
-    const clearSender = () => { sender?.accept(null); groupRoster?.accept(null); };
+    const directDelivery = isSupport ? null : createWebDirectTextDelivery(session,
+      rows=>setDeliverySnapshot(rows ? {session,rows} : null), enabled=>setDeliveryReady(enabled ? session : null));
+    const clearSender = () => { sender?.accept(null); groupRoster?.accept(null); directDelivery?.accept(null); };
     if (sender) window.addEventListener('chat-views-unsupported', clearSender);
     const historyController = createHistoryController<Message>(historyState.current, {
       readMessages: query => session.readMessages({ ...query, views: !isSupport }),
@@ -283,6 +290,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
         sender?.accept(data.senderPresentationAvailable === true ? next : null);
         groupRoster?.accept(data.groupMemberPresentationAvailable === true ? next : null);
         viewsRef.current?.acceptHistory(data);
+        directDelivery?.accept(data.directTextDeliveryAvailable === true ? next : null, data.messages);
         return true;
       },
       isCurrent: session.isCurrent,
@@ -353,7 +361,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
     return () => {
       active = false;
       historyController.dispose();
-      sender?.dispose(); groupRoster?.dispose();
+      sender?.dispose(); groupRoster?.dispose(); directDelivery?.dispose();
       if (rosterRef.current === groupRoster) rosterRef.current = null;
       if (sender) window.removeEventListener('chat-views-unsupported', clearSender);
       if (senderController.current === sender) senderController.current = null;
@@ -578,6 +586,8 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
           </Typography>
           {msg.attachment_id && sessionRef.current && <ChatAttachment key={viewEpoch} message={msg} session={sessionRef.current} />}
           <Typography variant="caption" sx={{ color: isMine ? '#16313D' : '#D5DEE9', display: 'block', textAlign: 'right', mt: 0.5 }}>
+            {isMine && msg.attachment_id === null && msg.view_version && currentDelivery?.get(msg.id) === msg.view_version
+              ? 'Delivered · ' : ''}
             {msg.created_at === null ? 'Time unavailable' : new Date(msg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
           </Typography>
         </Paper>
@@ -640,6 +650,8 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
           {appearanceError && <Typography role="status" variant="caption">Appearance could not be saved. Check browser storage and try again.</Typography>}
         </>}
       </Box>}
+      {deliveryReady?.isCurrent() && deliveryReady === sessionRef.current &&
+        <Typography variant="caption" sx={{px:2,color:'#8FA5B8'}}>Delivered means the text reached the recipient’s chat. It does not mean they read it.</Typography>}
       {!isSupport && <Box sx={{ px: 2, py: 1, color: '#8FA5B8' }}>
         <Typography role="status" aria-label={privateViewLabel(viewCount)}>{privateViewLabel(viewCount)}</Typography>
         <Typography variant="caption">{PRIVATE_VIEW_HISTORY_NOTE}</Typography>
