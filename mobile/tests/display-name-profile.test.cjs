@@ -4,10 +4,10 @@ const ts = require('typescript');
 const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path');
-function load(file, modules={}) {
+function load(file, modules={}, globals={}) {
  const input=fs.readFileSync(path.join(__dirname,'../src',file),'utf8');
  const {outputText}=ts.transpileModule(input,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}});
- const exports={};vm.runInNewContext(outputText,{exports,require:key=>modules[key]});return exports;
+ const exports={};vm.runInNewContext(outputText,{exports,require:key=>modules[key],...globals});return exports;
 }
 const service=load('services/displayProfile.ts');
 const id=n=>'00000000-0000-4000-a000-'+String(n).padStart(12,'0');
@@ -31,17 +31,20 @@ test('native transport validates Unicode, explicit tombstone, changed revision, 
 
 function componentFixture(){
  let i,layout,cleanup,auth=true,logout=false;
- const slots=[], requests=[];
+ const slots=[], requests=[], timers=new Map(); let serial=0, online;
+ const network={addNetworkStateListener(fn){online=fn;return {remove(){online=undefined;}};}};
+ const globals={setTimeout:fn=>{timers.set(++serial,fn);return serial;},clearTimeout:id=>timers.delete(id)};
  const api={captureSessionGuard:()=>()=>auth,captureAttachmentSession:async()=>attachment,
   sendOwnDisplayProfile:(_attached,guard,change)=>{const d=deferred();requests.push({guard,change,...d});return d.promise;}};
  const react={ useRef(current){return slots[i++]??={current};},useState(value){const slot=slots[i++]??={value};return [slot.value,next=>{slot.value=next;}];},useCallback(fn){return fn;} };
  const navigation={useFocusEffect(fn){if(!cleanup)layout=fn;}};
  const rn={StyleSheet:{create:a=>a},Text:'Text',TextInput:'TextInput',TouchableOpacity:'TouchableOpacity',View:'View'};
  const jsx=(type,props)=>({type,props});
- const component=load('components/DisplayNameProfile.tsx',{react,'@react-navigation/native':navigation,'react-native':rn,
+ const component=load('components/DisplayNameProfile.tsx',{react,'@react-navigation/native':navigation,'react-native':rn,'expo-network':network,
   'react/jsx-runtime':{jsx,jsxs:jsx,Fragment:'Fragment'},'../services/api':{api},'../services/displayProfile':service,
-  '../context/LanguageContext':{useLang:()=>({t:key=>key})}}).default;
+  '../context/LanguageContext':{useLang:()=>({t:key=>key})}},globals).default;
  const f={requests, render(){i=0;const result=component({ownerId:attachment.ownerId,companyId:attachment.companyId,isLogoutPending:()=>logout});if(layout){cleanup=layout();layout=null;}return result;},
+   tick(){const each=[...timers.values()];timers.clear();each.forEach(fn=>fn());}, online(){online?.({isConnected:true});},
    blur(){cleanup?.();},logout(){logout=true;auth=false;}};
  function find(node,predicate){
   if(Array.isArray(node)){for(const n of node){const match=find(n,predicate);if(match)return match;}return;}
@@ -81,4 +84,37 @@ test('profile mounts editor without replacing the legal field and new controls h
  assert.match(source,/<DisplayNameProfile key=\{owner\}/);assert.match(source,/api.put\('\/users\/profile',/);
  const {screenCopy}=load('services/screenTranslations.ts');
  for(const key of ['Display name','Save display name','Use profile name','Check current name','Current display name: {name}'])assert.equal(screenCopy[key]?.length,2);
+});
+
+test('503 retries in place via GET only and coalesces reconnect and taps',async()=>{
+ const f=componentFixture();await flush();
+ f.requests[0].resolve({status:503,data:{code:'DISPLAY_PROFILE_UNAVAILABLE'}});await flush();
+ assert.equal(f.input(),undefined);
+ const retry=f.button('Retry loading display name');assert.ok(retry);
+ retry.onPress();retry.onPress();f.online();f.tick();
+ assert.equal(f.requests.length,2);assert.ok(f.requests.every(r=>r.change===undefined));
+ f.requests[1].resolve(reply('Restored',id(4)));await flush();
+ assert.equal(f.input().value,'Restored');assert.equal(f.button('Retry loading display name'),undefined);
+});
+
+test('offline entry retries once on timer, and recovers later on reconnect',async()=>{
+ const f=componentFixture();await flush();f.requests[0].reject(Error('offline'));await flush();
+ assert.equal(f.render(),null);
+ f.tick();assert.equal(f.requests.length,2);
+ f.requests[1].reject(Error('offline'));await flush();
+ f.tick();assert.equal(f.requests.length,2);
+ f.online();assert.equal(f.requests.length,3);
+ f.requests[2].resolve(reply('Restored',id(4)));await flush();
+ assert.equal(f.input().value,'Restored');assert.ok(f.requests.every(r=>r.change===undefined));
+});
+
+test('blur and logout fence late retry, and explicitly disabled stays hidden',async()=>{
+ const f=componentFixture();await flush();
+ f.requests[0].resolve({status:503,data:{code:'DISPLAY_PROFILE_UNAVAILABLE'}});await flush();f.tick();
+ f.blur();f.logout();
+ f.requests[1].resolve(reply('Previous account',id(4)));await flush();
+ f.tick();f.online();assert.equal(f.render(),null);assert.equal(f.requests.length,2);
+ const off=componentFixture();await flush();
+ off.requests[0].resolve({status:404,data:{code:'DISPLAY_PROFILE_DISABLED'}});await flush();
+ off.tick();off.online();assert.equal(off.render(),null);assert.equal(off.requests.length,1);
 });

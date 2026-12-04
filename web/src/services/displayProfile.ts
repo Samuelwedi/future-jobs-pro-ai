@@ -4,7 +4,7 @@ import { chatOwnerKey, readChatOwner, type ChatOwner } from './chatSession';
 
 const uuid = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(value);
 export type DisplayProfile = Readonly<{ displayName: string | null; revision: string | null }>;
-type Outcome = { kind: 'profile'; profile: DisplayProfile } | { kind: 'unavailable' | 'disabled' | 'invalid' | 'conflict' | 'unknown' | 'stale' };
+type Outcome = { kind: 'profile'; profile: DisplayProfile } | { kind: 'unavailable' | 'preview-unavailable' | 'disabled' | 'invalid' | 'conflict' | 'unknown' | 'stale' };
 
 export function normalizeDisplayName(raw: string) {
   if (raw.length > 256 || /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\p{Cf}]/u.test(raw.replace(/[\u200c\u200d]/g, ''))) return null;
@@ -43,6 +43,7 @@ export function openWebDisplayProfile(owner: ChatOwner, mounted: () => boolean) 
       const body = await response.json().catch(() => null);
       if (!current()) return { kind: 'stale' };
       if (!change && response.status === 404) return { kind: 'disabled' };
+      if (!change && response.status === 503 && body?.code === 'DISPLAY_PROFILE_UNAVAILABLE') return { kind: 'preview-unavailable' };
       if (change && response.status === 409 && body?.code === 'DISPLAY_PROFILE_STALE') return { kind: 'conflict' };
       if (change && response.status === 400 && body?.code === 'DISPLAY_PROFILE_INVALID') return { kind: 'invalid' };
       const profile = response.ok ? confirmed(body) : null;

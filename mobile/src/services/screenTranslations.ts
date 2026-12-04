@@ -6,6 +6,8 @@ export const screenCopy: Record<string, [string, string]> = {
   "Using your profile name.": ["Se usa tu nombre de perfil.", "Votre nom de profil est utilisé."],
   "Enter a display name": ["Introduce un nombre visible", "Saisissez un nom affiché"],
   "Enter a display name of 1 to 60 characters.": ["Introduce un nombre visible de 1 a 60 caracteres.", "Saisissez un nom affiché de 1 à 60 caractères."],
+  "Could not load your display name.": ["No se pudo cargar tu nombre visible.", "Impossible de charger votre nom affiché."],
+  "Retry loading display name": ["Volver a cargar el nombre visible", "Réessayer de charger le nom affiché"],
   "Check current name": ["Comprobar nombre actual", "Vérifier le nom actuel"],
   "Save display name": ["Guardar nombre visible", "Enregistrer le nom affiché"],
   "Use profile name": ["Usar nombre de perfil", "Utiliser le nom de profil"],

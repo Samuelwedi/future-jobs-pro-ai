@@ -4,7 +4,7 @@ const uuid = (value: unknown): value is string => typeof value === 'string' && /
 export type DisplayProfile = Readonly<{ displayName: string | null; revision: string | null }>;
 export type DisplayChange = Readonly<{ displayName: string | null; expectedRevision: string | null }>;
 type Outcome = { kind: 'profile'; profile: DisplayProfile }
-  | { kind: 'disabled' | 'unavailable' | 'invalid' | 'conflict' | 'offline' | 'unknown' | 'stale' };
+  | { kind: 'disabled' | 'preview-unavailable' | 'unavailable' | 'invalid' | 'conflict' | 'offline' | 'unknown' | 'stale' };
 type Transport = {
   sendOwnDisplayProfile(session: AttachmentSession, current: () => boolean, change?: DisplayChange):
     Promise<{ status: number; data: unknown }>;
@@ -31,6 +31,7 @@ export function openMobileDisplayProfile(api: Transport, session: AttachmentSess
       if (!current()) return { kind: 'stale' };
       const code = (data as { code?: unknown } | null)?.code;
       if (!change && status === 404) return { kind: 'disabled' };
+      if (!change && status === 503 && code === 'DISPLAY_PROFILE_UNAVAILABLE') return { kind: 'preview-unavailable' };
       if (change && status === 409 && code === 'DISPLAY_PROFILE_STALE') return { kind: 'conflict' };
       if (change && status === 400 && code === 'DISPLAY_PROFILE_INVALID') return { kind: 'invalid' };
       const profile = status >= 200 && status < 300 ? confirmed(data) : null;

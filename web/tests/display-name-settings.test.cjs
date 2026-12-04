@@ -29,7 +29,7 @@ function fixture() {
     window,fetch:(url,init)=>{const d=deferred();requests.push({url,init,...d});return d.promise;},
   });
   const finish=(r,status,body)=>r.resolve({status,ok:status>=200&&status<300,json:async()=>body});
-  return {service,auth,window,requests,finish,swap(next){generation++;currentOwner=next;listeners.get('auth-session-changed')?.();}};
+  return {service,auth,window,requests,finish,online:()=>listeners.get('online')?.(),swap(next){generation++;currentOwner=next;listeners.get('auth-session-changed')?.();}};
 }
 test('client matches backend normalization and does not accept blanks, input controls or malformed Unicode',()=>{
   const {normalizeDisplayName:n}=fixture().service;
@@ -60,7 +60,8 @@ test('missing feature is hidden; stale revision, ambiguous response, and auth re
 });
 
 function componentFixture() {
- const f=fixture();
+ const f=fixture(), timers=new Map(); let serial=0;
+ const globals={window:f.window,setTimeout:fn=>{timers.set(++serial,fn);return serial;},clearTimeout:id=>timers.delete(id)};
  let i, layout, cleanup;
  const slots=[];
  const react = {
@@ -71,13 +72,14 @@ function componentFixture() {
  const mui=Object.fromEntries(['Alert','Box','Button','Stack','TextField','Typography'].map(k=>[k,k]));
  const jsx=(type,props)=>({type,props});
  const component=load('components/DisplayNameSettings.tsx',{'react':react,'@mui/material':mui,'react/jsx-runtime':{jsx,jsxs:jsx,Fragment:'Fragment'},
-   '../services/chatSession':f.auth,'../services/displayProfile':f.service},{window:f.window}).default;
+   '../services/chatSession':f.auth,'../services/displayProfile':f.service},globals).default;
  f.render=()=>{i=0;const result=component();if(layout){cleanup=layout();layout=null;}return result;};
- const collect=(node,query,out)=>{if(Array.isArray(node)){node.forEach(n=>collect(n,query,out));return;}if(!node?.props)return;if(query(node))out.push(node);collect(node.props.children,query,out);};
+ const collect=(node,query,out)=>{if(Array.isArray(node)){node.forEach(n=>collect(n,query,out));return;}if(!node?.props)return;if(query(node))out.push(node);collect(node.props.children,query,out);collect(node.props.action,query,out);};
  f.find=(predicate)=>{const out=[];collect(f.render(),predicate,out);return out[0]?.props;};
  f.button=name=>f.find(n=>n.type==='Button'&&n.props.children===name);
  f.input=()=>f.find(n=>n.type==='TextField');
  f.alert=()=>f.find(n=>n.type==='Alert');
+ f.tick=()=>{const each=[...timers.values()];timers.clear();each.forEach(fn=>fn());};
  f.render();return f;
 }
 
@@ -106,4 +108,36 @@ test('a conflict keeps the draft, checks rather than overwrites, and needs a fre
  f.swap({...owner,id:id(33)});assert.equal(f.render(),null);
  f.finish(f.requests[3],200,profile('My draft',id(6)));await flush();assert.equal(f.render(),null);
  f.finish(f.requests[4],404,{});await flush();assert.equal(f.render(),null);
+});
+
+test('503 retries in place via GET only and coalesces reconnect and clicks',async()=>{
+ const f=componentFixture();
+ f.finish(f.requests[0],503,{code:'DISPLAY_PROFILE_UNAVAILABLE'});await flush();
+ assert.equal(f.input(),undefined);
+ const retry=f.button('Retry loading display name');assert.ok(retry);
+ retry.onClick();retry.onClick();f.online();f.tick();
+ assert.equal(f.requests.length,2);assert.ok(f.requests.every(r=>r.init.method==='GET'));
+ f.finish(f.requests[1],200,profile('Restored',id(4)));await flush();
+ assert.equal(f.input().value,'Restored');assert.equal(f.button('Retry loading display name'),undefined);
+});
+
+test('offline entry retries once on timer, and recovers later on reconnect',async()=>{
+ const f=componentFixture();f.requests[0].reject(Error('offline'));await flush();
+ assert.equal(f.render(),null);
+ f.tick();assert.equal(f.requests.length,2);
+ f.requests[1].reject(Error('offline'));await flush();
+ f.tick();assert.equal(f.requests.length,2);
+ f.online();assert.equal(f.requests.length,3);
+ f.finish(f.requests[2],200,profile('Restored',id(4)));await flush();
+ assert.equal(f.input().value,'Restored');assert.ok(f.requests.every(r=>r.init.method==='GET'));
+});
+
+test('company switch fences late retry; disabled is hidden and never tries again',async()=>{
+ const f=componentFixture();
+ f.finish(f.requests[0],503,{code:'DISPLAY_PROFILE_UNAVAILABLE'});await flush();f.tick();
+ f.swap({...owner,companyId:id(55)});
+ f.finish(f.requests[1],200,profile('Previous company',id(4)));await flush();
+ assert.equal(f.render(),null);
+ f.finish(f.requests[2],404,{code:'DISPLAY_PROFILE_DISABLED'});await flush();
+ f.tick();f.online();assert.equal(f.render(),null);assert.equal(f.requests.length,3);
 });

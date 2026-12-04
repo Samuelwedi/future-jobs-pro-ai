@@ -1,6 +1,7 @@
 import React, { useCallback, useRef, useState } from 'react';
 import { StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
+import * as Network from 'expo-network';
 import { useLang } from '../context/LanguageContext';
 import { api } from '../services/api';
 import { normalizeDisplayName, openMobileDisplayProfile, type DisplayProfile } from '../services/displayProfile';
@@ -20,6 +21,9 @@ export default function DisplayNameProfile({ ownerId, companyId, isLogoutPending
   const sessionRef = useRef<Session | null>(null);
   const profileRef = useRef<DisplayProfile | null>(null);
   const busyRef = useRef(false);
+  const initialRetry = useRef<(() => void) | null>(null);
+  const [retryVisible, setRetryVisible] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   const draftRef = useRef('');
   const attemptRef = useRef<Attempt | null>(null);
   const [profile, setProfile] = useState<DisplayProfile | null>(null);
@@ -37,18 +41,51 @@ export default function DisplayNameProfile({ ownerId, companyId, isLogoutPending
     const current = () => visitRef.current === visit && ownerRef.current === owner && guard() && !logoutFence.current();
     visitRef.current = visit;
     sessionRef.current = null;
+    initialRetry.current = null; setRetryVisible(false); setRetrying(false);
+    let disposeRead = () => {};
     replaceProfile(null); updateDraft(''); setStatus(''); setAttempt(null);
     busyRef.current = false; setBusy(false);
     void api.captureAttachmentSession(ownerId, companyId).then(attached => {
       if (!current()) return;
       const session = openMobileDisplayProfile(api, attached, current);
       sessionRef.current = session;
-      return session.read().then(result => {
-        if (!current() || result.kind !== 'profile') return;
-        replaceProfile(result.profile); updateDraft(result.profile.displayName ?? '');
+      // Recover only the first read. Save and post-save read-back stay deliberate.
+      let pending = false, once = true, canRetry = false, knownPreview = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const stopTimer = () => { if (timer !== undefined) clearTimeout(timer); timer = undefined; };
+      const loadInitial = async () => {
+        if (!session.current() || pending || profileRef.current) return;
+        stopTimer();
+        pending = true; setRetrying(true);
+        const result = await session.read();
+        pending = false;
+        if (!session.current()) return;
+        setRetrying(false);
+        if (result.kind === 'profile') {
+          canRetry = false; setRetryVisible(false);
+          replaceProfile(result.profile); updateDraft(result.profile.displayName ?? '');
+          return;
+        }
+        canRetry = result.kind === 'unavailable' || result.kind === 'preview-unavailable';
+        knownPreview ||= result.kind === 'preview-unavailable';
+        setRetryVisible(canRetry && knownPreview);
+        if (canRetry && once) {
+          once = false;
+          timer = setTimeout(() => void loadInitial(), 1500);
+        }
+      };
+      const retry = () => { if (canRetry) void loadInitial(); };
+      initialRetry.current = retry;
+      const connection = Network.addNetworkStateListener(state => {
+        if (state.isConnected && state.isInternetReachable !== false) retry();
       });
+      disposeRead = () => { stopTimer(); connection.remove(); };
+      void loadInitial();
     }).catch(() => {});
-    return () => { if (visitRef.current === visit) { visitRef.current = null; sessionRef.current = null; } };
+    return () => {
+      disposeRead();
+      if (visitRef.current === visit) { visitRef.current = null; sessionRef.current = null; initialRetry.current = null; }
+    };
   }, [owner, ownerId, companyId]));
 
   const save = async (clear: boolean) => {
@@ -92,12 +129,16 @@ export default function DisplayNameProfile({ ownerId, companyId, isLogoutPending
     } finally { if (session.current()) { busyRef.current = false; setBusy(false); } }
   };
 
-  if (!profile || !sessionRef.current?.current()) return null;
+  if (!sessionRef.current?.current()) return null;
   const action = (label: string, disabled: boolean, press: () => void) =>
     <TouchableOpacity accessibilityRole="button" accessibilityState={{disabled}} disabled={disabled}
       style={[styles.button, disabled && styles.disabled]} onPress={press}>
       <Text style={styles.buttonText}>{t(label)}</Text>
     </TouchableOpacity>;
+  if (!profile) return retryVisible ? <View style={styles.card}>
+    <Text accessibilityLiveRegion="polite" style={styles.copy}>{t('Could not load your display name.')}</Text>
+    {action('Retry loading display name', retrying, () => initialRetry.current?.())}
+  </View> : null;
   const normalized = normalizeDisplayName(draft);
   return <View style={styles.card}>
     <Text accessibilityRole="header" style={styles.title}>{t('Display name')}</Text>

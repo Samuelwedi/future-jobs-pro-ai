@@ -8,6 +8,9 @@ type Attempt = { name: string | null; revision: string | null; conflict: boolean
 export default function DisplayNameSettings() {
   const sessionRef = useRef<ProfileSession | null>(null);
   const busyRef = useRef(false);
+  const initialRetry = useRef<(() => void) | null>(null);
+  const [retryVisible, setRetryVisible] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   const profileRef = useRef<DisplayProfile | null>(null);
   const attemptRef = useRef<Attempt | null>(null);
   const draftRef = useRef('');
@@ -23,19 +26,47 @@ export default function DisplayNameSettings() {
 
   useLayoutEffect(() => {
     let active = true;
+    let disposeRead = () => {};
     const load = () => {
+      disposeRead();
       sessionRef.current = null;
+      initialRetry.current = null; setRetryVisible(false); setRetrying(false);
       replaceProfile(null); updateDraft(''); setStatus(null); setAttempt(null);
       busyRef.current = false; setBusy(false);
       const owner = readChatOwner();
       if (!active || !owner) return;
       const session = openWebDisplayProfile(owner, () => active && sessionRef.current === session);
       sessionRef.current = session;
-      void session.read().then(result => {
-        if (!session.current() || result.kind !== 'profile') return;
-        replaceProfile(result.profile);
-        updateDraft(result.profile.displayName ?? '');
-      });
+      // Recover only the first read. Save and post-save read-back stay deliberate.
+      let pending = false, once = true, canRetry = false, knownPreview = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const stopTimer = () => { if (timer !== undefined) clearTimeout(timer); timer = undefined; };
+      const loadInitial = async () => {
+        if (!session.current() || pending || profileRef.current) return;
+        stopTimer();
+        pending = true; setRetrying(true);
+        const result = await session.read();
+        pending = false;
+        if (!session.current()) return;
+        setRetrying(false);
+        if (result.kind === 'profile') {
+          canRetry = false; setRetryVisible(false);
+          replaceProfile(result.profile); updateDraft(result.profile.displayName ?? '');
+          return;
+        }
+        canRetry = result.kind === 'unavailable' || result.kind === 'preview-unavailable';
+        knownPreview ||= result.kind === 'preview-unavailable';
+        setRetryVisible(canRetry && knownPreview);
+        if (canRetry && once) {
+          once = false;
+          timer = setTimeout(() => void loadInitial(), 1500);
+        }
+      };
+      const retry = () => { if (canRetry) void loadInitial(); };
+      initialRetry.current = retry;
+      window.addEventListener('online', retry);
+      disposeRead = () => { stopTimer(); window.removeEventListener('online', retry); };
+      void loadInitial();
     };
     const onStorage = (event: StorageEvent) => { if (event.key === null || !sessionRef.current?.current()) load(); };
     const onAuth = () => { if (!sessionRef.current?.current()) load(); };
@@ -43,7 +74,7 @@ export default function DisplayNameSettings() {
     window.addEventListener('storage', onStorage);
     load();
     return () => {
-      active = false; sessionRef.current = null;
+      active = false; sessionRef.current = null; initialRetry.current = null; disposeRead();
       window.removeEventListener('auth-session-changed', onAuth);
       window.removeEventListener('storage', onStorage);
     };
@@ -103,7 +134,13 @@ export default function DisplayNameSettings() {
     } finally { if (session.current()) { busyRef.current = false; setBusy(false); } }
   };
 
-  if (!profile || !sessionRef.current?.current()) return null;
+  if (!sessionRef.current?.current()) return null;
+  if (!profile) return retryVisible ? (
+    <Alert severity="warning" action={<Button color="inherit" disabled={retrying}
+      onClick={() => initialRetry.current?.()}>Retry loading display name</Button>}>
+      Could not load your display name.
+    </Alert>
+  ) : null;
   return (
     <Box component="section" aria-label="Display name" sx={{ mt: 3, pt: 3, borderTop: '1px solid #444' }}>
       <Typography color="white" component="h2" variant="h6">Display name</Typography>
