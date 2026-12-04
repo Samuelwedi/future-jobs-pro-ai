@@ -13,7 +13,7 @@ import { chatOwnerKey, openChatSession, readChatOwner, type ChatOwner } from '..
 import { createHistoryController, createHistoryState, historyView, mergeHistoryRows, type HistoryView } from '../services/chatHistory';
 import { createPrivateViewObserver, parseViewHistory, privateViewLabel, PRIVATE_VIEW_HISTORY_NOTE, type ViewCount } from '../services/chatViews';
 import { createWebSenderPresentation, webSenderIds, type ChatSenderRows } from '../services/chatSenderPresentation';
-import { createWebDirectTextDelivery } from '../services/chatDirectTextDelivery';
+import { createWebDirectTextDelivery, webVisibleDeliveryPairs } from '../services/chatDirectTextDelivery';
 import { createGroupRoster, type RosterState } from '../services/chatGroupRoster';
 import { browserTextStore } from '../services/chatTextQueue';
 import { createTextRecord, validTextReceipt, type TextRecord, type TextRows } from '../services/chatTextOutbox';
@@ -127,6 +127,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
   const [deliverySnapshot,setDeliverySnapshot] = useState<{session:ChatSession;rows:ReadonlyMap<string,string>}|null>(null);
   const currentDelivery = deliverySnapshot?.session === sessionRef.current && deliverySnapshot.session.isCurrent()
     ? deliverySnapshot.rows : null;
+  const deliveryController = useRef<ReturnType<typeof createWebDirectTextDelivery> | null>(null);
   const rosterRef = useRef<ReturnType<typeof createGroupRoster> | null>(null);
   const [rosterAccess, setRosterAccess] = useState<ChatSession | null>(null);
   const [rosterSnapshot, setRosterSnapshot] = useState<{ session: ChatSession; value: RosterState } | null>(null);
@@ -150,7 +151,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
   const [senderSnapshot, setSenderSnapshot] = useState<{ session: ChatSession; rows: ChatSenderRows } | null>(null);
   const senderMessageRows = useRef(messages);
   senderMessageRows.current = messages;
-  useEffect(() => { senderController.current?.schedule(); }, [messages]);
+  useEffect(() => { senderController.current?.schedule(); deliveryController.current?.schedule(); }, [messages]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -277,7 +278,9 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
       value => setRosterSnapshot(value ? {session,value} : null), value => setRosterAccess(value ? session : null));
     rosterRef.current = groupRoster;
     const directDelivery = isSupport ? null : createWebDirectTextDelivery(session,
-      rows=>setDeliverySnapshot(rows ? {session,rows} : null), enabled=>setDeliveryReady(enabled ? session : null));
+      rows=>setDeliverySnapshot(rows ? {session,rows} : null), enabled=>setDeliveryReady(enabled ? session : null),
+      () => webVisibleDeliveryPairs(messageListRef.current));
+    deliveryController.current = directDelivery;
     const clearSender = () => { sender?.accept(null); groupRoster?.accept(null); directDelivery?.accept(null); };
     if (sender) window.addEventListener('chat-views-unsupported', clearSender);
     const historyController = createHistoryController<Message>(historyState.current, {
@@ -362,6 +365,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
       active = false;
       historyController.dispose();
       sender?.dispose(); groupRoster?.dispose(); directDelivery?.dispose();
+      if (deliveryController.current === directDelivery) deliveryController.current = null;
       if (rosterRef.current === groupRoster) rosterRef.current = null;
       if (sender) window.removeEventListener('chat-views-unsupported', clearSender);
       if (senderController.current === sender) senderController.current = null;
@@ -563,7 +567,9 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
       : msg.sender_name || (msg.first_name && msg.last_name ? `${msg.first_name} ${msg.last_name}` : 'Unknown');
     const senderAvatar = currentSender ? currentSender.avatarUrl : msg.sender_avatar;
     return (
-      <Box key={msg.id} data-message-id={msg.id} data-chat-sender={!isMine && !isSupport ? msg.sender_id : undefined} sx={{ display: 'flex', justifyContent: isMine ? 'flex-end' : 'flex-start', mb: 1.5 }}>
+      <Box key={msg.id} data-message-id={msg.id}
+        data-chat-direct-text={isMine && !isSupport && msg.attachment_id === null && msg.message?.trim() ? msg.view_version : undefined}
+        data-chat-sender={!isMine && !isSupport ? msg.sender_id : undefined} sx={{ display: 'flex', justifyContent: isMine ? 'flex-end' : 'flex-start', mb: 1.5 }}>
         {!isMine && <Avatar src={senderAvatar || undefined} sx={{width:28,height:28,mr:1}}>{senderName.charAt(0)}</Avatar>}
         <Paper
           data-chat-view-id={!isMine && !isSupport ? msg.id : undefined}
@@ -693,7 +699,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
         {history.hasOlder && <Button disabled={!ready || !!history.busy || history.refreshRequired} onClick={() => void historyRef.current?.older()}>{history.pageError && !history.gaps ? 'Retry older messages' : 'Load older messages'}</Button>}
         {history.initialized && history.hasOlder === false && !history.gaps && <Typography variant="caption" sx={{ color: '#7D8FA2', p: 1 }}>Beginning of conversation</Typography>}
       </Box>
-      <Box ref={messageListRef} onScroll={() => senderController.current?.schedule()} sx={{ flex: 1, minHeight: 420, maxHeight: 'calc(100vh - 260px)', overflowY: 'auto', p: { xs: 2, md: 3 }, bgcolor: palette.background }}>
+      <Box ref={messageListRef} onScroll={() => { senderController.current?.schedule(); deliveryController.current?.schedule(); }} sx={{ flex: 1, minHeight: 420, maxHeight: 'calc(100vh - 260px)', overflowY: 'auto', p: { xs: 2, md: 3 }, bgcolor: palette.background }}>
         {messages.length === 0 && history.initialized && !error && <Stack alignItems="center" justifyContent="center" sx={{ minHeight: 350 }}><ForumOutlined sx={{ color: '#526579', fontSize: 54 }} /><Typography sx={{ color: '#FFF', mt: 2 }}>No messages yet</Typography><Typography sx={{ color: '#7D8FA2' }}>Send the first message to begin.</Typography></Stack>}
         {messages.map(renderMessage)}
       </Box>
