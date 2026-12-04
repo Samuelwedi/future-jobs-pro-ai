@@ -95,6 +95,9 @@ test('private chat attachments, room photos, and effective profile rates',async(
     expectedActorId:boss,expectedCompanyId:company,membershipInstanceId:membership,
     senderIds:[boss,worker,foreign,outside,inactive].join(','),...extras,
   });
+  const rosterUrl=(room='group-test',extras={})=>'/api/chat/room/'+room+'/member-presentations?'+new URLSearchParams({
+    expectedActorId:boss,expectedCompanyId:company,membershipInstanceId:membership,...extras,
+  });
   await query("INSERT INTO chat_rooms(id,company_id,is_group,name,created_by) VALUES('empty-direct',$1,false,'Legacy stored label',$2)",[company,boss]);
   for(const u of [boss,worker,foreign]) await query("INSERT INTO chat_room_members(room_id,user_id) VALUES('empty-direct',$1)",[u]);
   const roomPresentations=async()=>{
@@ -112,6 +115,7 @@ test('private chat attachments, room photos, and effective profile rates',async(
   const oldDisplay=process.env.DISPLAY_PROFILE_ENABLED,oldChat=process.env.DISPLAY_PROFILE_CHAT_ENABLED;
   try {
     delete process.env.DISPLAY_PROFILE_ENABLED;delete process.env.DISPLAY_PROFILE_CHAT_ENABLED;
+    assert.equal((await request(rosterUrl(),boss)).status,404);
     assert.deepEqual(await roomPresentations(),['Test User','https://example.invalid/avatar.jpg']);
     assert.equal((await request(identityUrl(),boss)).status,404);
     assert.equal((await readSenderCapability()).senderPresentationAvailable,undefined);
@@ -119,6 +123,7 @@ test('private chat attachments, room photos, and effective profile rates',async(
     assert.equal((await request(identityUrl(),boss)).status,404);
     assert.equal((await readSenderCapability()).senderPresentationAvailable,undefined);
     process.env.DISPLAY_PROFILE_CHAT_ENABLED='true';
+    assert.equal((await request(rosterUrl(),boss)).status,503);
     assert.equal((await request(identityUrl(),boss)).status,503,'enabled endpoint cannot pretend missing migration works');
     assert.deepEqual(await roomPresentations(),['Test User','https://example.invalid/avatar.jpg']);
     await db.exec(require('fs').readFileSync(require('path').join(__dirname,'../migrations/20261202_display_identity.sql'),'utf8'));
@@ -146,6 +151,21 @@ test('private chat attachments, room photos, and effective profile rates',async(
     assert.deepEqual(await roomPresentations(),['Test User','https://example.invalid/current.jpg']);
     process.env.DISPLAY_PROFILE_CHAT_ENABLED='true';
     const response=await request(identityUrl(),boss);assert.equal(response.status,200);
+    // A member who has never posted still belongs in the roster.
+    const silent='00000000-0000-4000-a000-000000000010';
+    await query("INSERT INTO users(id,company_id,role,first_name,email) VALUES($1,$2,'employee','Never Posted','hidden@example.invalid')",[silent,company]);
+    await query("INSERT INTO chat_room_members(room_id,user_id) VALUES('group-test',$1)",[silent]);
+    const roster=await request(rosterUrl(),boss);
+    assert.equal(roster.status,200); assert.equal(roster.headers.get('cache-control'),'private, no-store');
+    assert.deepEqual(await roster.json(),{success:true,scope:{actorId:boss,companyId:company,roomId:'group-test',membershipInstanceId:membership},
+      members:[{userId:boss,displayName:'Test User',avatarUrl:'https://example.invalid/avatar.jpg'},
+        {userId:worker,displayName:'Current name',avatarUrl:'https://example.invalid/current.jpg'},
+        {userId:silent,displayName:'Never Posted',avatarUrl:null}],capped:false});
+    assert.equal((await request(rosterUrl('support-ticket-test'),boss)).status,404);
+    const directMember=(await query("SELECT membership_instance_id FROM chat_room_members WHERE room_id='empty-direct' AND user_id=$1",[boss])).rows[0].membership_instance_id;
+    assert.equal((await request(rosterUrl('empty-direct',{membershipInstanceId:directMember}),boss)).status,404);
+    assert.equal((await request(rosterUrl('group-test',{expectedActorId:outside}),outside)).status,403);
+    assert.equal((await request(rosterUrl('group-test',{extra:'true'}),boss)).status,400);
     const capability=await readSenderCapability();
     assert.equal(capability.senderPresentationAvailable,true);
     assert.equal(capability.viewContext.membershipInstanceId,membership);
@@ -158,6 +178,8 @@ test('private chat attachments, room photos, and effective profile rates',async(
     await query("UPDATE user_display_profiles SET display_name=NULL WHERE user_id=$1 AND company_id=$2",[worker,company]);
     await query("UPDATE users SET profile_pic=NULL WHERE id=$1",[worker]);
     assert.deepEqual(await roomPresentations(),['Test User',null]);
+    const refreshed=await (await request(rosterUrl(),boss)).json();
+    assert.deepEqual(refreshed.members.find(member=>member.userId===worker),{userId:worker,displayName:'Test User',avatarUrl:null});
     const cleared=await (await request(identityUrl(),boss)).json();
     assert.deepEqual(cleared.presentations.at(-1),{senderId:worker,displayName:'Test User',avatarUrl:null});
     assert.equal((await request(identityUrl(),worker)).status,403);
@@ -166,9 +188,20 @@ test('private chat attachments, room photos, and effective profile rates',async(
     assert.equal((await request(identityUrl({senderIds:worker+','+worker}),boss)).status,400);
     assert.equal((await request(identityUrl({senderIds:'x'.repeat(3700)}),boss)).status,400);
     assert.equal((await request(identityUrl().replace('group-test','support-ticket-test'),boss)).status,404);
+    // The creator plus 100 invitees is a complete valid group, not a truncation.
+    await query(`INSERT INTO users(id,company_id,role,first_name)
+      SELECT ('00000000-0000-4000-a000-' || lpad(n::text,12,'0'))::uuid,$1,'employee','Member'
+      FROM generate_series(100,197) AS n`,[company]);
+    await query("INSERT INTO chat_room_members(room_id,user_id) SELECT 'group-test',id FROM users WHERE id BETWEEN '00000000-0000-4000-a000-000000000100' AND '00000000-0000-4000-a000-000000000197'");
+    const boundary=await (await request(rosterUrl(),boss)).json();
+    assert.equal(boundary.members.length,101);assert.equal(boundary.capped,false);
+    await query("INSERT INTO chat_room_members(room_id,user_id) VALUES('group-test',$1)",[outside]);
+    const oversize=await (await request(rosterUrl(),boss)).json();
+    assert.equal(oversize.members.length,101);assert.equal(oversize.capped,true);
     await query("DELETE FROM chat_room_members WHERE room_id='group-test' AND user_id=$1",[boss]);
     await query("INSERT INTO chat_room_members(room_id,user_id) VALUES('group-test',$1)",[boss]);
     assert.equal((await request(identityUrl(),boss)).status,403,'rejoin invalidates old member instance');
+    assert.equal((await request(rosterUrl(),boss)).status,403,'rejoin also invalidates old roster scope');
   } finally {
     if(oldDisplay===undefined)delete process.env.DISPLAY_PROFILE_ENABLED;else process.env.DISPLAY_PROFILE_ENABLED=oldDisplay;
     if(oldChat===undefined)delete process.env.DISPLAY_PROFILE_CHAT_ENABLED;else process.env.DISPLAY_PROFILE_CHAT_ENABLED=oldChat;

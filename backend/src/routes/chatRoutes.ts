@@ -479,6 +479,53 @@ router.get('/room/:roomId/sender-presentations', async (req, res) => {
   }
 });
 
+// Existing groups can have members who have never posted. Do not use message
+// history or the company directory as the membership source.
+// The creation limit covers invitees, not the creator.
+const GROUP_ROSTER_LIMIT = MAX_GROUP_MEMBERS + 1;
+router.get('/room/:roomId/member-presentations', async (req, res) => {
+  res.set('Cache-Control','private, no-store');
+  const disabled = () => res.status(404).json({success:false,code:'CHAT_GROUP_PRESENTATION_DISABLED'});
+  const roomId = String(req.params.roomId);
+  if (!chatDisplayPreview() || roomId.startsWith('support-ticket-')) return disabled();
+  const {expectedActorId,expectedCompanyId,membershipInstanceId} = req.query;
+  if (!roomId || roomId.length > 255 || roomId !== roomId.trim() || roomId.includes('\0')
+    || Object.keys(req.query).length !== 3 || !presentationUuid(expectedActorId)
+    || !presentationUuid(expectedCompanyId) || !presentationUuid(membershipInstanceId)) {
+    return res.status(400).json({success:false,code:'CHAT_PRESENTATION_INVALID'});
+  }
+  try {
+    const decoded = verifyToken(req);
+    const gatedCompany = res.locals.subscriptionActor?.companyId;
+    if (decoded.id !== expectedActorId || (gatedCompany != null && gatedCompany !== expectedCompanyId)) {
+      throw new ChatMediaAccessError(403,'CHAT_ACCESS_DENIED','Conversation access is no longer available.');
+    }
+    const identity: ChatMediaIdentity = {actorId:decoded.id,claimedCompanyId:decoded.companyId,
+      requestCompanyId:expectedCompanyId,expiresAt:decoded.exp,notBefore:decoded.nbf};
+    const expected = {roomId,actorCompanyId:expectedCompanyId,targetCompanyId:expectedCompanyId,
+      membershipInstance:membershipInstanceId,ticketOwnerId:null};
+    const members = await readChatMediaPolicy(identity,roomId,expected,async(client)=>{
+      const group = (await client.query('SELECT is_group FROM chat_rooms WHERE id=$1 AND company_id=$2::uuid',
+        [roomId,expectedCompanyId])).rows[0];
+      if (group?.is_group !== true) return null;
+      const { rows } = await client.query(`SELECT u.id AS "userId",
+          COALESCE(p.display_name, NULLIF(TRIM(COALESCE(u.first_name,'') || ' ' || COALESCE(u.last_name,'')),'')) AS "displayName",
+          u.profile_pic AS "avatarUrl"
+        FROM users u LEFT JOIN user_display_profiles p ON p.user_id=u.id AND p.company_id=u.company_id
+        WHERE u.company_id=$1::uuid AND COALESCE(u.is_active,TRUE)=TRUE
+          AND EXISTS(SELECT 1 FROM chat_room_members m WHERE m.room_id=$2 AND m.user_id=u.id)
+        ORDER BY (u.id=$3::uuid) DESC,u.id LIMIT $4`, [expectedCompanyId,roomId,expectedActorId,GROUP_ROSTER_LIMIT+1]);
+      return rows;
+    },false,'read');
+    if (!members) return disabled();
+    return res.json({success:true,scope:{actorId:expectedActorId,companyId:expectedCompanyId,roomId,membershipInstanceId},
+      members:members.slice(0,GROUP_ROSTER_LIMIT),capped:members.length>GROUP_ROSTER_LIMIT});
+  } catch (error) {
+    const failure = chatMediaFailure(error);
+    return res.status(failure.status).json(failure.body);
+  }
+});
+
 router.get('/room/:roomId/details', async (req, res) => {
  res.set('Cache-Control','private, no-store');
  try {
