@@ -339,3 +339,25 @@ test('recipient eligibility returns exact positive pairs without writing or repo
  assert.deepEqual((await request(route,{...body,grantId:renewed})).data.eligibleIds,[]);
  assert.equal(emissions,4,'discovery did not broadcast');
 });
+
+test('history advertises shared Viewed independently, without disclosing any grant',async()=>{
+ const m=await insert();
+ assert.equal((await history()).data.directTextViewedAvailable,undefined);
+ process.env.CHAT_DIRECT_VIEWED_PREVIEW='true';
+ const eligible=(await history()).data;
+ assert.equal(eligible.directTextViewedAvailable,true);
+ assert.equal(eligible.directTextDeliveryAvailable,undefined);
+ assert.equal(eligible.messages[0].id,m.id);
+ assert.equal(eligible.messages[0].__direct_viewed,undefined);
+ assert.equal((await history('direct','limit=200')).data.directTextViewedAvailable,undefined);
+ await share(await sharingScope(),true,null);
+ assert.deepEqual((await history()).data,eligible,'history capability does not change with consent');
+ await db.exec("UPDATE chat_rooms SET is_group=TRUE WHERE id='group'");
+ assert.equal((await history('group')).data.directTextViewedAvailable,undefined);
+ assert.equal((await history('empty')).data.directTextViewedAvailable,undefined);
+ const support=await history('support-ticket-one','limit=200');
+ assert.equal(support.status,200);assert.equal(support.data.directTextViewedAvailable,undefined);
+ await db.exec('ALTER TABLE chat_direct_viewed_receipts RENAME TO held_viewed_receipts');
+ try {assert.equal((await history()).data.directTextViewedAvailable,undefined);}
+ finally {await db.exec('ALTER TABLE held_viewed_receipts RENAME TO chat_direct_viewed_receipts');}
+});

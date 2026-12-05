@@ -5,7 +5,7 @@ function deferred(){let resolve,reject;const promise=new Promise((a,b)=>{resolve
 function fixture(sharedValues){
  const values=sharedValues||{token:'token',user:JSON.stringify(user)}, listeners={},calls=[],redirects=[],queue=[];
  const storage={getItem:key=>values[key]??null,setItem:(key,value)=>{values[key]=value;},removeItem:key=>{delete values[key];}};
- const context={AbortController,localStorage:storage,navigator:{onLine:true},Event:class{constructor(type){this.type=type;}},CustomEvent:class{constructor(type,extra){this.type=type;Object.assign(this,extra);}},window:{setTimeout:()=>1,clearTimeout:()=>{},location:{origin:'https://example.test',pathname:'/chat/room',assign:path=>redirects.push(path)},addEventListener:(key,fn)=>(listeners[key]??=[]).push(fn),dispatchEvent:event=>{for(const callback of listeners[event.type]||[])callback(event);}},fetch:async(url,init)=>{calls.push({url,init});assert.ok(queue.length,'unexpected fetch');return queue.shift()(url,init);}};
+ const context={AbortController,URLSearchParams,localStorage:storage,navigator:{onLine:true},Event:class{constructor(type){this.type=type;}},CustomEvent:class{constructor(type,extra){this.type=type;Object.assign(this,extra);}},window:{setTimeout:()=>1,clearTimeout:()=>{},location:{origin:'https://example.test',pathname:'/chat/room',assign:path=>redirects.push(path)},addEventListener:(key,fn)=>(listeners[key]??=[]).push(fn),dispatchEvent:event=>{for(const callback of listeners[event.type]||[])callback(event);}},fetch:async(url,init)=>{calls.push({url,init});assert.ok(queue.length,'unexpected fetch');return queue.shift()(url,init);}};
  const modules={};
  function load(name){if(modules[name])return modules[name];const exports={};let source=fs.readFileSync(path.join(sourceRoot,'services',name+'.ts'),'utf8').replaceAll('import.meta.env','({})');const output=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;vm.runInNewContext(output,{...context,exports,require:p=>load(p.replace('./',''))});return modules[name]=exports;}
  const auth=load('authSession'),chat=load('chatSession'),api=load('api').api;
@@ -64,9 +64,30 @@ test('sender profile read is room and auth scoped, no-store and refuses redirect
 test('legacy history fallback strips both private scope and sender profile capability',async()=>{
  const f=fixture();const session=f.chat.openChatSession('private-room',f.owner,()=>true);
  f.queue.push(async()=>response(400,{code:'CHAT_QUERY_INVALID'}),async()=>response(200,
-   {success:true,viewContext:{},senderPresentationAvailable:true,messages:[{id:'a',view_version:'private'}]}));
+   {success:true,viewContext:{},senderPresentationAvailable:true,directTextViewedAvailable:true,messages:[{id:'a',view_version:'private'}]}));
  const data=await session.readMessages({views:true});
- assert.equal(data.viewContext,undefined);assert.equal(data.senderPresentationAvailable,undefined);
+ assert.equal(data.viewContext,undefined);assert.equal(data.senderPresentationAvailable,undefined);assert.equal(data.directTextViewedAvailable,undefined);
  assert.equal(data.messages[0].view_version,undefined);
  assert.equal(f.calls.length,2);
+});
+
+test('read receipt setting uses original auth and grant stays in an explicit mutation body',async()=>{
+ const f=fixture(),session=f.chat.openChatSession('private/room',f.owner,()=>true);
+ const context={actorId:f.owner.id,companyId:f.owner.companyId,roomId:'private/room',membershipInstanceId:'current-member'};
+ const grant='00000000-0000-4000-a000-000000000099';
+ f.queue.push(async()=>response(),async()=>response());
+ await session.directViewedConsent(context,null,()=>true);
+ await session.directViewedConsent(context,{enabled:false,expectedGrantId:grant},()=>true);
+ assert.match(f.calls[0].url,/private%2Froom\/viewed-consent\?/);
+ assert.equal(new URL(f.calls[0].url,'https://example.test').searchParams.get('membershipInstanceId'),'current-member');
+ assert.match(f.calls[1].url,/private%2Froom\/viewed-consent$/);assert.equal(f.calls[1].init.method,'POST');
+ assert.deepEqual(JSON.parse(f.calls[1].init.body),{expectedActorId:f.owner.id,expectedCompanyId:f.owner.companyId,membershipInstanceId:'current-member',enabled:false,expectedGrantId:grant});
+ assert.ok(f.calls.every(c=>c.init.redirect==='error'&&c.init.cache==='no-store'&&c.init.headers.Authorization==='Bearer token'));
+ await assert.rejects(session.directViewedConsent({...context,companyId:'other'},null,()=>true));
+ await assert.rejects(session.directViewedConsent(context,null,()=>false));
+ assert.equal(f.calls.length,2);
+ const pending=deferred();f.queue.push(()=>pending.promise);
+ const call=session.directViewedConsent(context,null,()=>true);
+ f.auth.setAuthSession('other',{...user,id:'other'});f.auth.setAuthSession('token',user);pending.resolve(response());
+ await assert.rejects(call,e=>e.code==='CHAT_STALE');assert.equal(f.calls.length,3);
 });

@@ -14,6 +14,7 @@ import { createHistoryController, createHistoryState, historyView, mergeHistoryR
 import { createPrivateViewObserver, parseViewHistory, privateViewLabel, PRIVATE_VIEW_HISTORY_NOTE, type ViewCount } from '../services/chatViews';
 import { createWebSenderPresentation, webSenderIds, type ChatSenderRows } from '../services/chatSenderPresentation';
 import { createWebDirectTextDelivery, webVisibleDeliveryPairs } from '../services/chatDirectTextDelivery';
+import { createWebViewedConsent, type ConsentState } from '../services/chatViewedConsent';
 import { createGroupRoster, type RosterState } from '../services/chatGroupRoster';
 import { browserTextStore } from '../services/chatTextQueue';
 import { createTextRecord, validTextReceipt, type TextRecord, type TextRows } from '../services/chatTextOutbox';
@@ -128,6 +129,11 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
   const currentDelivery = deliverySnapshot?.session === sessionRef.current && deliverySnapshot.session.isCurrent()
     ? deliverySnapshot.rows : null;
   const deliveryController = useRef<ReturnType<typeof createWebDirectTextDelivery> | null>(null);
+  const viewedConsentRef = useRef<ReturnType<typeof createWebViewedConsent>|null>(null);
+  const [viewedConsentAccess,setViewedConsentAccess] = useState<ChatSession|null>(null);
+  const [viewedConsentSnapshot,setViewedConsentSnapshot] = useState<{session:ChatSession;value:ConsentState}|null>(null);
+  const showViewedConsent = viewedConsentAccess?.isCurrent() && viewedConsentAccess === sessionRef.current;
+  const viewedConsent = showViewedConsent && viewedConsentSnapshot?.session===viewedConsentAccess ? viewedConsentSnapshot.value : null;
   const rosterRef = useRef<ReturnType<typeof createGroupRoster> | null>(null);
   const [rosterAccess, setRosterAccess] = useState<ChatSession | null>(null);
   const [rosterSnapshot, setRosterSnapshot] = useState<{ session: ChatSession; value: RosterState } | null>(null);
@@ -281,7 +287,10 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
       rows=>setDeliverySnapshot(rows ? {session,rows} : null), enabled=>setDeliveryReady(enabled ? session : null),
       () => webVisibleDeliveryPairs(messageListRef.current));
     deliveryController.current = directDelivery;
-    const clearSender = () => { sender?.accept(null); groupRoster?.accept(null); directDelivery?.accept(null); };
+    const viewedConsentController = isSupport ? null : createWebViewedConsent(session,
+      value=>setViewedConsentSnapshot(value?{session,value}:null), enabled=>setViewedConsentAccess(enabled?session:null));
+    viewedConsentRef.current=viewedConsentController;
+    const clearSender = () => { sender?.accept(null); groupRoster?.accept(null); directDelivery?.accept(null); viewedConsentController?.accept(null); };
     if (sender) window.addEventListener('chat-views-unsupported', clearSender);
     const historyController = createHistoryController<Message>(historyState.current, {
       readMessages: query => session.readMessages({ ...query, views: !isSupport }),
@@ -294,6 +303,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
         groupRoster?.accept(data.groupMemberPresentationAvailable === true ? next : null);
         viewsRef.current?.acceptHistory(data);
         directDelivery?.accept(data.directTextDeliveryAvailable === true ? next : null, data.messages);
+        viewedConsentController?.accept(data.directTextViewedAvailable === true ? next : null);
         return true;
       },
       isCurrent: session.isCurrent,
@@ -364,7 +374,8 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
     return () => {
       active = false;
       historyController.dispose();
-      sender?.dispose(); groupRoster?.dispose(); directDelivery?.dispose();
+      sender?.dispose(); groupRoster?.dispose(); directDelivery?.dispose(); viewedConsentController?.dispose();
+      if (viewedConsentRef.current===viewedConsentController) viewedConsentRef.current=null;
       if (deliveryController.current === directDelivery) deliveryController.current = null;
       if (rosterRef.current === groupRoster) rosterRef.current = null;
       if (sender) window.removeEventListener('chat-views-unsupported', clearSender);
@@ -642,6 +653,18 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
             </Box>
             <Button size="small" sx={{color:'#67E8F9'}} onClick={() => rosterRef.current?.read()}>Refresh members</Button>
           </>}
+      </Box>}
+      {showViewedConsent && room?.is_group === false && <Box sx={{px:2,py:.5,color:'#E4F0F8'}}>
+        <Button size="small" sx={{color:palette.accent}} aria-expanded={!!viewedConsent}
+          onClick={()=>viewedConsent ? viewedConsentRef.current?.close() : viewedConsentRef.current?.open()}>Read receipt settings</Button>
+        {viewedConsent && <Box component="section" aria-label="Read receipt settings" sx={{pl:1,pb:1}}>
+          <Typography variant="body2">This setting is for this chat only. It lets the other person see when you read new text messages sent after you turn sharing on. Turning it off removes the read receipts you shared in this chat.</Typography>
+          {viewedConsent.kind === 'ready' ? <Button size="small" sx={{color:palette.accent}}
+            onClick={()=>viewedConsentRef.current?.change(!viewedConsent.enabled)}>{viewedConsent.enabled ? 'Stop sharing read receipts' : 'Share read receipts'}</Button>
+            : viewedConsent.kind === 'unavailable' ? <Alert severity="warning">Could not confirm your setting.
+              <Button onClick={()=>viewedConsentRef.current?.refresh()}>Check setting</Button></Alert>
+            : <Typography role="status">{viewedConsent.kind === 'saving' ? 'Saving setting…' : 'Checking setting…'}</Typography>}
+        </Box>}
       </Box>}
       {ready && <Box sx={{ px: 2, py: 0.5 }}>
         <Button size="small" sx={{color: palette.accent}} aria-expanded={appearanceOpen}

@@ -59,8 +59,9 @@ export async function readChatHistory(identity: HistoryIdentity, options: Histor
     && hasComplimentaryAccess(sponsorId, sponsorCompany) ? sponsorId : null;
   const supportTicketId = /^support-ticket-([a-zA-Z0-9-]+)$/.exec(identity.roomId)?.[1] || null;
   const includeViews = Boolean(options.includeViews) && !supportTicketId;
-  const deliveryPreview = includeViews && process.env.CHAT_DIRECT_DELIVERY_PREVIEW === 'true'
-    && !identity.roomId.startsWith('support-ticket-');
+  const directPreview = includeViews && !identity.roomId.startsWith('support-ticket-');
+  const deliveryPreview = directPreview && process.env.CHAT_DIRECT_DELIVERY_PREVIEW === 'true';
+  const viewedPreview = directPreview && process.env.CHAT_DIRECT_VIEWED_PREVIEW === 'true';
   const recheckToken = () => {
     const now = Date.now() / 1000;
     if (includeViews && ((identity.expiresAt !== undefined && (!Number.isFinite(identity.expiresAt) || now >= identity.expiresAt))
@@ -143,13 +144,17 @@ export async function readChatHistory(identity: HistoryIdentity, options: Histor
       EXISTS(SELECT 1 FROM authorized_room) AS __history_allowed,
       ($4::uuid IS NULL OR EXISTS(SELECT 1 FROM anchor)) AS __history_cursor,
       ${includeViews ? '(SELECT membership_instance_id FROM authorized_room) AS __view_membership, (SELECT company_id FROM authorized_room) AS __view_company, (SELECT view_entitlement_end FROM actor) AS __view_entitlement_end, (SELECT view_complimentary FROM actor) AS __view_complimentary,' : ''}
-      ${deliveryPreview ? `(to_regclass('chat_direct_delivery_receipts') IS NOT NULL AND EXISTS(
+      ${deliveryPreview || viewedPreview ? `EXISTS(
         SELECT 1 FROM authorized_room ar JOIN chat_rooms dr ON dr.id=$1 AND dr.company_id=ar.company_id
         WHERE dr.is_group=FALSE
           AND (SELECT count(*) FROM (SELECT 1 FROM chat_room_members rm WHERE rm.room_id=dr.id LIMIT 3) member_total)=2
           AND EXISTS(SELECT 1 FROM chat_room_members rm JOIN users peer ON peer.id=rm.user_id
             WHERE rm.room_id=dr.id AND peer.id<>$2::uuid AND peer.company_id=dr.company_id AND COALESCE(peer.is_active,TRUE)=TRUE)
-      )) AS __direct_delivery,` : ''}
+      ) AS __direct_eligible,` : ''}
+      ${deliveryPreview ? `(to_regclass('chat_direct_delivery_receipts') IS NOT NULL) AS __direct_delivery,` : ''}
+      ${viewedPreview ? `(to_regclass('chat_direct_viewed_grants') IS NOT NULL
+        AND to_regclass('chat_direct_viewed_receipts') IS NOT NULL
+        AND to_regclass('chat_text_requests') IS NOT NULL) AS __direct_viewed,` : ''}
       page.*
     FROM (SELECT 1) seed LEFT JOIN page ON TRUE
     ORDER BY page.created_at DESC NULLS FIRST, page.id DESC`,
@@ -165,7 +170,7 @@ export async function readChatHistory(identity: HistoryIdentity, options: Histor
   if (!state.__history_allowed) throw new ChatHistoryError(403, 'CHAT_ACCESS_DENIED', 'Forbidden');
   if (!state.__history_cursor) return invalidCursor();
   const rows = result.rows.filter(row => row.id).map(row => {
-    const { __history_actor, __history_password, __history_entitled, __history_allowed, __history_cursor, __view_membership, __view_company, __view_entitlement_end, __view_complimentary, __direct_delivery, ...message } = row;
+    const { __history_actor, __history_password, __history_entitled, __history_allowed, __history_cursor, __view_membership, __view_company, __view_entitlement_end, __view_complimentary, __direct_eligible, __direct_delivery, __direct_viewed, ...message } = row;
     if (!includeViews) delete message.view_version;
     return message;
   });
@@ -175,7 +180,8 @@ export async function readChatHistory(identity: HistoryIdentity, options: Histor
   return { success: true, messages, ...(includeViews ? { viewContext: {
     actorId: identity.userId, companyId: state.__view_company,
     roomId: identity.roomId, membershipInstanceId: state.__view_membership,
-  }, ...(state.__direct_delivery === true ? { directTextDeliveryAvailable: true } : {}), ...(process.env.DISPLAY_PROFILE_ENABLED === 'true' && process.env.DISPLAY_PROFILE_CHAT_ENABLED === 'true'
+  }, ...(state.__direct_eligible === true && state.__direct_delivery === true ? { directTextDeliveryAvailable: true } : {}),
+    ...(state.__direct_eligible === true && state.__direct_viewed === true ? { directTextViewedAvailable: true } : {}), ...(process.env.DISPLAY_PROFILE_ENABLED === 'true' && process.env.DISPLAY_PROFILE_CHAT_ENABLED === 'true'
     ? { senderPresentationAvailable: true, groupMemberPresentationAvailable: true } : {}) } : {}), ...(options.paginated ? {
     hasMore, nextCursor: hasMore ? encodeCursor(messages[0].id) : null,
   } : {}) };
