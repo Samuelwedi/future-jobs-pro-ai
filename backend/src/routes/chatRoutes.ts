@@ -1,7 +1,7 @@
 import { authorizeChatMedia, readChatMediaPolicy, chatMediaFailure, ChatMediaAccessError, ChatMediaIdentity } from '../services/chatMediaAuthorization';
 import { parseViewStateQuery, parseViewRequest, readChatViewState, acknowledgeChatViews, chatViewFailure, acknowledgeDirectDelivery, parseDeliveryLookup, readDirectDelivery,
-  parseViewedConsentRead, parseViewedConsentWrite, parseSharedViewedWrite,
-  readViewedConsent, changeViewedConsent, acknowledgeSharedViewed, readSharedViewed } from '../services/chatViews';
+  parseViewedConsentRead, parseViewedConsentWrite, parseSharedViewedWrite, parseSharedViewedEligibility,
+  readViewedConsent, changeViewedConsent, acknowledgeSharedViewed, readSharedViewed, discoverSharedViewedEligibility } from '../services/chatViews';
 import { hasTextRequestKey, parseTextRequest, parseTextStatus, saveKeyedText, readTextRequest, textRequestFailure } from '../services/chatTextReceipts';
 import { emitAuthorizedRoom } from '../services/socketAuthorization';
 import { verifyToken } from '../utils/auth';
@@ -202,7 +202,7 @@ router.get('/room/:roomId/delivery-receipts',directDelivery(false));
 router.post('/room/:roomId/delivery-receipts',directDelivery(true));
 
 // Default-off, explicit recipient opt-in. Independent of private viewer records.
-const directViewed = (operation:'consent-read'|'consent-write'|'receipt-read'|'receipt-write') => async (req:Request,res:Response) => {
+const directViewed = (operation:'consent-read'|'consent-write'|'receipt-read'|'receipt-write'|'eligibility') => async (req:Request,res:Response) => {
   res.set('Cache-Control','private, no-store');
   if (process.env.CHAT_DIRECT_VIEWED_PREVIEW !== 'true') return res.status(404).json({success:false,code:'CHAT_VIEWED_DISABLED'});
   try {
@@ -212,6 +212,7 @@ const directViewed = (operation:'consent-read'|'consent-write'|'receipt-read'|'r
     const room=req.params.roomId;
     const result=operation==='consent-read' ? await readViewedConsent(identity,parseViewedConsentRead(room,req.query))
       : operation==='consent-write' ? await changeViewedConsent(identity,parseViewedConsentWrite(room,req.body))
+      : operation==='eligibility' ? await discoverSharedViewedEligibility(identity,parseSharedViewedEligibility(room,req.body))
       : operation==='receipt-write' ? await acknowledgeSharedViewed(identity,parseSharedViewedWrite(room,req.body))
       : await readSharedViewed(identity,parseDeliveryLookup(room,req.query));
     return res.json(result);
@@ -224,6 +225,8 @@ const directViewed = (operation:'consent-read'|'consent-write'|'receipt-read'|'r
 router.get('/room/:roomId/viewed-consent',directViewed('consent-read'));
 router.post('/room/:roomId/viewed-consent',directViewed('consent-write'));
 router.get('/room/:roomId/viewed-receipts',directViewed('receipt-read'));
+// Use a body so the recipient's grant is not included in logged URLs.
+router.post('/room/:roomId/viewed-eligibility',directViewed('eligibility'));
 router.post('/room/:roomId/viewed-receipts',directViewed('receipt-write'));
 
 // Both history aliases share validation, authorization, ordering and cursors.

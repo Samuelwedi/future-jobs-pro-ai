@@ -233,6 +233,11 @@ export function parseSharedViewedWrite(roomId:unknown,value:any):SharedViewedReq
   if (!uuid(grantId)) return invalid();
   return {...parseViewRequest(roomId,body),grantId};
 }
+export function parseSharedViewedEligibility(roomId:unknown,value:unknown):SharedViewedRequest {
+  const parsed=parseSharedViewedWrite(roomId,value);
+  if(parsed.messages.length>50) return invalid();
+  return parsed;
+}
 export async function readViewedConsent(identity:ViewIdentity,input:DeliveryScope) {
   return directDeliveryTransaction(identity,input,async(client,peer)=>{
     const {rows}=await client.query(`SELECT grant_id, enabled_at FROM chat_direct_viewed_grants
@@ -254,26 +259,46 @@ export async function changeViewedConsent(identity:ViewIdentity,input:ViewedCons
     return {success:true as const,scope:deliveryContext(input),grantId,enabledAt:grantId ? result.rows[0].enabled_at : null};
   },true,true);
 }
+// Only a version with a recorded original keyed Save after opt-in can be
+// shared. Applying the same predicate to discovery, write, and sender read
+// prevents date repairs or ordinary imports from gaining eligibility.
+const prospectiveKeyedText = `m.attachment_id IS NULL AND btrim(m.message)<>'' AND m.created_at>g.enabled_at
+  AND EXISTS(SELECT 1 FROM chat_text_requests origin
+    WHERE origin.original_message_id=m.id AND origin.room_id=m.room_id
+      AND origin.company_id=m.company_id AND origin.actor_id=m.sender_id
+      AND origin.created_at>g.enabled_at)`;
+
+async function eligibleIncomingViewed(client:PoolClient,input:SharedViewedRequest,
+  peer:{userId:string;membershipId:string}) {
+  const grant=await client.query(`SELECT grant_id FROM chat_direct_viewed_grants
+    WHERE recipient_membership_id=$1::uuid AND sender_membership_id=$2::uuid AND grant_id=$3::uuid FOR SHARE`,
+  [input.membershipInstanceId,peer.membershipId,input.grantId]);
+  if(grant.rowCount!==1) return viewedStale();
+  const {rows}=await client.query(`SELECT m.id FROM chat_messages m
+    JOIN chat_direct_viewed_grants g ON g.grant_id=$4::uuid AND g.recipient_membership_id=$5::uuid
+      AND g.sender_membership_id=$6::uuid
+    JOIN unnest($7::uuid[],$8::uuid[]) AS requested(id,version)
+      ON requested.id=m.id AND requested.version=m.view_version
+    WHERE m.room_id=$1 AND m.company_id=$2::uuid AND m.sender_id=$3::uuid
+      AND ${prospectiveKeyedText}
+    ORDER BY m.id FOR SHARE OF m`,[input.roomId,input.expectedCompanyId,peer.userId,input.grantId,
+    input.membershipInstanceId,peer.membershipId,input.messages.map(m=>m.id),input.messages.map(m=>m.viewVersion)]);
+  return rows.map(row=>row.id as string);
+}
+
+export async function discoverSharedViewedEligibility(identity:ViewIdentity,input:SharedViewedRequest) {
+  return directDeliveryTransaction(identity,input,async(client,peer)=>{
+    // Positive evidence for the current recipient's own exact pairs only.
+    // This does not record a view or authorize any later write.
+    const eligibleIds=await eligibleIncomingViewed(client,input,peer);
+    return {success:true as const,scope:deliveryContext(input),eligibleIds};
+  },false,true);
+}
 export async function acknowledgeSharedViewed(identity:ViewIdentity,input:SharedViewedRequest) {
   return directDeliveryTransaction(identity,input,async(client,peer)=>{
-    // Match and lock the *current* grant before validating any message.
-    const grant=await client.query(`SELECT grant_id FROM chat_direct_viewed_grants
-      WHERE recipient_membership_id=$1::uuid AND sender_membership_id=$2::uuid AND grant_id=$3::uuid FOR SHARE`,
-    [input.membershipInstanceId,peer.membershipId,input.grantId]);
-    if(grant.rowCount!==1) return viewedStale();
-    // Date-only repairs do not rotate the public view version. Require the
-    // original, transactionally recorded keyed Save as well as the row date.
+    const eligibleIds=await eligibleIncomingViewed(client,input,peer);
+    if(eligibleIds.length!==input.messages.length) return viewedStale();
     const requested=[...input.messages].sort((a,b)=>a.id.localeCompare(b.id));
-    const messages=(await client.query(`SELECT m.id,m.view_version FROM chat_messages m
-      JOIN chat_direct_viewed_grants g ON g.grant_id=$5::uuid AND g.recipient_membership_id=$6::uuid
-      WHERE m.room_id=$1 AND m.company_id=$2::uuid AND m.sender_id=$3::uuid AND m.id=ANY($4::uuid[])
-        AND m.attachment_id IS NULL AND btrim(m.message)<>'' AND m.created_at>g.enabled_at
-        AND EXISTS(SELECT 1 FROM chat_text_requests origin
-          WHERE origin.original_message_id=m.id AND origin.room_id=m.room_id
-            AND origin.company_id=m.company_id AND origin.actor_id=m.sender_id
-            AND origin.created_at>g.enabled_at)
-      ORDER BY m.id FOR SHARE OF m`,[input.roomId,input.expectedCompanyId,peer.userId,requested.map(m=>m.id),input.grantId,input.membershipInstanceId])).rows;
-    if(messages.length!==requested.length||messages.some((m,i)=>m.id!==requested[i].id||m.view_version!==requested[i].viewVersion)) return viewedStale();
     await client.query(`INSERT INTO chat_direct_viewed_receipts
       (recipient_membership_id,sender_membership_id,grant_id,message_id,viewed_version)
       SELECT $1::uuid,$2::uuid,$3::uuid,observed.id,observed.version
@@ -294,11 +319,7 @@ export async function readSharedViewed(identity:ViewIdentity,input:ViewRequest) 
         AND r.recipient_membership_id=g.recipient_membership_id AND r.grant_id=g.grant_id
         AND r.message_id=m.id AND r.viewed_version=m.view_version
       WHERE m.room_id=$1 AND m.company_id=$2::uuid AND m.sender_id=$3::uuid
-        AND m.attachment_id IS NULL AND btrim(m.message)<>'' AND m.created_at>g.enabled_at
-        AND EXISTS(SELECT 1 FROM chat_text_requests origin
-          WHERE origin.original_message_id=m.id AND origin.room_id=m.room_id
-            AND origin.company_id=m.company_id AND origin.actor_id=m.sender_id
-            AND origin.created_at>g.enabled_at)
+        AND ${prospectiveKeyedText}
       ORDER BY m.id FOR SHARE OF g,m`,[input.roomId,input.expectedCompanyId,identity.userId,input.membershipInstanceId,peer.membershipId,input.messages.map(m=>m.id),input.messages.map(m=>m.viewVersion)]);
     return {success:true as const,scope:deliveryContext(input),viewedIds:rows.map(r=>r.id)};
   },false,true);
