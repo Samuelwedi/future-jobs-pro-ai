@@ -172,6 +172,14 @@ export function openChatSession(roomId: string, owner: ChatOwner, viewCurrent: (
       const pairs = messages.map(row=>`${row.id}:${row.viewVersion}`).join(',');
       return request(`${path}?${new URLSearchParams({...scope,messages:pairs})}`, {redirect:'error'}, 'read', false, privateGuard(guard));
     },
+    readSharedViewed: (context: ViewContext, messages: readonly {id:string;viewVersion:string}[], guard: () => boolean) => {
+      if (context.actorId !== owner.id || context.companyId !== owner.companyId || context.roomId !== roomId
+        || roomId.startsWith('support-ticket-') || !viewsSupported || !messages.length || messages.length>50) return unavailable();
+      const scope = {expectedActorId:owner.id,expectedCompanyId:owner.companyId,membershipInstanceId:context.membershipInstanceId};
+      const pairs=messages.map(row=>`${row.id}:${row.viewVersion}`).join(',');
+      return request(`${base}/viewed-receipts?${new URLSearchParams({...scope,messages:pairs})}`,
+        {redirect:'error'},'read',false,privateGuard(guard));
+    },
     directViewedConsent: (context: ViewContext, change: {enabled:boolean;expectedGrantId:string|null}|null, guard: () => boolean) => {
       if (context.actorId !== owner.id || context.companyId !== owner.companyId || context.roomId !== roomId
         || roomId.startsWith('support-ticket-') || !viewsSupported) return unavailable();

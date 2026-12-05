@@ -14,6 +14,7 @@ import { createHistoryController, createHistoryState, historyView, mergeHistoryR
 import { createPrivateViewObserver, parseViewHistory, privateViewLabel, PRIVATE_VIEW_HISTORY_NOTE, type ViewCount } from '../services/chatViews';
 import { createWebSenderPresentation, webSenderIds, type ChatSenderRows } from '../services/chatSenderPresentation';
 import { createWebDirectTextDelivery, webVisibleDeliveryPairs } from '../services/chatDirectTextDelivery';
+import { createWebViewedSender } from '../services/chatViewedSender';
 import { createWebViewedConsent, type ConsentState } from '../services/chatViewedConsent';
 import { createGroupRoster, type RosterState } from '../services/chatGroupRoster';
 import { browserTextStore } from '../services/chatTextQueue';
@@ -129,6 +130,10 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
   const currentDelivery = deliverySnapshot?.session === sessionRef.current && deliverySnapshot.session.isCurrent()
     ? deliverySnapshot.rows : null;
   const deliveryController = useRef<ReturnType<typeof createWebDirectTextDelivery> | null>(null);
+  const viewedSenderRef=useRef<ReturnType<typeof createWebViewedSender>|null>(null);
+  const [viewedSenderSnapshot,setViewedSenderSnapshot]=useState<{session:ChatSession;rows:ReadonlyMap<string,string>}|null>(null);
+  const currentViewed=viewedSenderSnapshot?.session===sessionRef.current && viewedSenderSnapshot.session.isCurrent()
+    ? viewedSenderSnapshot.rows : null;
   const viewedConsentRef = useRef<ReturnType<typeof createWebViewedConsent>|null>(null);
   const [viewedConsentAccess,setViewedConsentAccess] = useState<ChatSession|null>(null);
   const [viewedConsentSnapshot,setViewedConsentSnapshot] = useState<{session:ChatSession;value:ConsentState}|null>(null);
@@ -157,7 +162,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
   const [senderSnapshot, setSenderSnapshot] = useState<{ session: ChatSession; rows: ChatSenderRows } | null>(null);
   const senderMessageRows = useRef(messages);
   senderMessageRows.current = messages;
-  useEffect(() => { senderController.current?.schedule(); deliveryController.current?.schedule(); }, [messages]);
+  useEffect(() => { senderController.current?.schedule(); deliveryController.current?.schedule(); viewedSenderRef.current?.schedule(); }, [messages]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -290,7 +295,10 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
     const viewedConsentController = isSupport ? null : createWebViewedConsent(session,
       value=>setViewedConsentSnapshot(value?{session,value}:null), enabled=>setViewedConsentAccess(enabled?session:null));
     viewedConsentRef.current=viewedConsentController;
-    const clearSender = () => { sender?.accept(null); groupRoster?.accept(null); directDelivery?.accept(null); viewedConsentController?.accept(null); };
+    const viewedSender=isSupport ? null : createWebViewedSender(session,
+      rows=>setViewedSenderSnapshot(rows?{session,rows}:null),()=>webVisibleDeliveryPairs(messageListRef.current));
+    viewedSenderRef.current=viewedSender;
+    const clearSender = () => { viewedSender?.accept(null); sender?.accept(null); groupRoster?.accept(null); directDelivery?.accept(null); viewedConsentController?.accept(null); };
     if (sender) window.addEventListener('chat-views-unsupported', clearSender);
     const historyController = createHistoryController<Message>(historyState.current, {
       readMessages: query => session.readMessages({ ...query, views: !isSupport }),
@@ -303,6 +311,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
         groupRoster?.accept(data.groupMemberPresentationAvailable === true ? next : null);
         viewsRef.current?.acceptHistory(data);
         directDelivery?.accept(data.directTextDeliveryAvailable === true ? next : null, data.messages);
+        viewedSender?.accept(data.directTextViewedAvailable === true ? next : null);
         viewedConsentController?.accept(data.directTextViewedSettingsAvailable === true ? next : null, data.directTextViewedAvailable === true);
         return true;
       },
@@ -375,6 +384,8 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
       active = false;
       historyController.dispose();
       sender?.dispose(); groupRoster?.dispose(); directDelivery?.dispose(); viewedConsentController?.dispose();
+      viewedSender?.dispose();
+      if (viewedSenderRef.current===viewedSender) viewedSenderRef.current=null;
       if (viewedConsentRef.current===viewedConsentController) viewedConsentRef.current=null;
       if (deliveryController.current === directDelivery) deliveryController.current = null;
       if (rosterRef.current === groupRoster) rosterRef.current = null;
@@ -605,6 +616,8 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
           <Typography variant="caption" sx={{ color: isMine ? '#16313D' : '#D5DEE9', display: 'block', textAlign: 'right', mt: 0.5 }}>
             {isMine && msg.attachment_id === null && msg.view_version && currentDelivery?.get(msg.id) === msg.view_version
               ? 'Delivered · ' : ''}
+            {isMine && msg.attachment_id === null && msg.view_version && currentViewed?.get(msg.id) === msg.view_version
+              && <span title="The recipient shared a read receipt for this message.">Read · </span>}
             {msg.created_at === null ? 'Time unavailable' : new Date(msg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
           </Typography>
         </Paper>
@@ -725,7 +738,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
         {history.hasOlder && <Button disabled={!ready || !!history.busy || history.refreshRequired} onClick={() => void historyRef.current?.older()}>{history.pageError && !history.gaps ? 'Retry older messages' : 'Load older messages'}</Button>}
         {history.initialized && history.hasOlder === false && !history.gaps && <Typography variant="caption" sx={{ color: '#7D8FA2', p: 1 }}>Beginning of conversation</Typography>}
       </Box>
-      <Box ref={messageListRef} onScroll={() => { senderController.current?.schedule(); deliveryController.current?.schedule(); }} sx={{ flex: 1, minHeight: 420, maxHeight: 'calc(100vh - 260px)', overflowY: 'auto', p: { xs: 2, md: 3 }, bgcolor: palette.background }}>
+      <Box ref={messageListRef} onScroll={() => { senderController.current?.schedule(); deliveryController.current?.schedule(); viewedSenderRef.current?.schedule(); }} sx={{ flex: 1, minHeight: 420, maxHeight: 'calc(100vh - 260px)', overflowY: 'auto', p: { xs: 2, md: 3 }, bgcolor: palette.background }}>
         {messages.length === 0 && history.initialized && !error && <Stack alignItems="center" justifyContent="center" sx={{ minHeight: 350 }}><ForumOutlined sx={{ color: '#526579', fontSize: 54 }} /><Typography sx={{ color: '#FFF', mt: 2 }}>No messages yet</Typography><Typography sx={{ color: '#7D8FA2' }}>Send the first message to begin.</Typography></Stack>}
         {messages.map(renderMessage)}
       </Box>

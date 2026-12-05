@@ -12,6 +12,7 @@ function fixture(roomDetails){
  c.senderScopes=[];c.senderController={current:null};c.createWebSenderPresentation=()=>({accept:scope=>c.senderScopes.push(scope),dispose(){}});
  c.deliveryController={current:null};c.webVisibleDeliveryPairs=()=>[];
  c.createWebDirectTextDelivery=()=>({accept(){},dispose(){}});
+ c.viewedSenderRef={current:null};c.createWebViewedSender=()=>({accept(){},dispose(){}});
  c.viewedConsentRef={current:null};c.viewedScopes=[];c.createWebViewedConsent=()=>({accept:scope=>c.viewedScopes.push(scope),dispose(){}});
  c.rosterScopes=[];c.rosterRef={current:null};c.createGroupRoster=()=>({accept:scope=>c.rosterScopes.push(scope),dispose(){}});
  c.isCurrent=()=>c.scope;c.setReady=v=>c.ready=v;c.setConnected=v=>c.connected=v;c.setLoading=v=>c.loading=v;c.setError=v=>c.error=v;c.setRoom=v=>c.room=typeof v==='function'?v(c.room):v;c.setHistory=v=>c.history=v;c.accessChanged=()=>{c.scope=false;c.messages=[];};

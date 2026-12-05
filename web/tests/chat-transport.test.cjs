@@ -91,3 +91,20 @@ test('read receipt setting uses original auth and grant stays in an explicit mut
  f.auth.setAuthSession('other',{...user,id:'other'});f.auth.setAuthSession('token',user);pending.resolve(response());
  await assert.rejects(call,e=>e.code==='CHAT_STALE');assert.equal(f.calls.length,3);
 });
+
+test('sender read receipts use a bounded read-only scoped request without a consent grant',async()=>{
+ const f=fixture(),session=f.chat.openChatSession('private/room',f.owner,()=>true);
+ const context={actorId:f.owner.id,companyId:f.owner.companyId,roomId:'private/room',membershipInstanceId:'current-member'};
+ const pairs=[{id:'some-message',viewVersion:'exact-version'}];
+ await assert.rejects(session.readSharedViewed({...context,roomId:'wrong'},pairs,()=>true));
+ await assert.rejects(session.readSharedViewed(context,Array(51).fill(pairs[0]),()=>true));
+ await assert.rejects(session.readSharedViewed(context,pairs,()=>false));
+ assert.equal(f.calls.length,0);
+ f.queue.push(async()=>response());
+ await session.readSharedViewed(context,pairs,()=>true);
+ const {url,init}=f.calls[0];
+ assert.match(url,/private%2Froom\/viewed-receipts\?/);
+ assert.equal(new URL(url,'https://example.test').searchParams.get('messages'),'some-message:exact-version');
+ assert.equal(init.body,undefined);assert.equal(init.method,undefined);assert.equal(init.redirect,'error');assert.equal(init.cache,'no-store');
+ assert.doesNotMatch(url,/grant/i);
+});
