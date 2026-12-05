@@ -62,6 +62,7 @@ export async function readChatHistory(identity: HistoryIdentity, options: Histor
   const directPreview = includeViews && !identity.roomId.startsWith('support-ticket-');
   const deliveryPreview = directPreview && process.env.CHAT_DIRECT_DELIVERY_PREVIEW === 'true';
   const viewedPreview = directPreview && process.env.CHAT_DIRECT_VIEWED_PREVIEW === 'true';
+  const viewedPaused = process.env.CHAT_DIRECT_VIEWED_PAUSED === 'true';
   const recheckToken = () => {
     const now = Date.now() / 1000;
     if (includeViews && ((identity.expiresAt !== undefined && (!Number.isFinite(identity.expiresAt) || now >= identity.expiresAt))
@@ -181,7 +182,9 @@ export async function readChatHistory(identity: HistoryIdentity, options: Histor
     actorId: identity.userId, companyId: state.__view_company,
     roomId: identity.roomId, membershipInstanceId: state.__view_membership,
   }, ...(state.__direct_eligible === true && state.__direct_delivery === true ? { directTextDeliveryAvailable: true } : {}),
-    ...(state.__direct_eligible === true && state.__direct_viewed === true ? { directTextViewedAvailable: true } : {}), ...(process.env.DISPLAY_PROFILE_ENABLED === 'true' && process.env.DISPLAY_PROFILE_CHAT_ENABLED === 'true'
+    ...(state.__direct_eligible === true && state.__direct_viewed === true ? {
+      directTextViewedSettingsAvailable: true, ...(!viewedPaused ? {directTextViewedAvailable: true} : {}),
+    } : {}), ...(process.env.DISPLAY_PROFILE_ENABLED === 'true' && process.env.DISPLAY_PROFILE_CHAT_ENABLED === 'true'
     ? { senderPresentationAvailable: true, groupMemberPresentationAvailable: true } : {}) } : {}), ...(options.paginated ? {
     hasMore, nextCursor: hasMore ? encodeCursor(messages[0].id) : null,
   } : {}) };

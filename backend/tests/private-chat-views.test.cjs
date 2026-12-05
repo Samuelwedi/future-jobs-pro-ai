@@ -38,7 +38,7 @@ CREATE TABLE chat_room_members(room_id text REFERENCES chat_rooms(id) ON DELETE 
 CREATE TABLE chat_attachments(id uuid PRIMARY KEY,room_id text,filename text,mime_type text,size_bytes integer,storage_public_id text,created_at timestamptz);
 CREATE TABLE chat_messages(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),sender_id uuid REFERENCES users(id),company_id uuid REFERENCES companies(id),message text,room_id text,attachment_id uuid,created_at timestamptz DEFAULT now());
 CREATE TABLE support_tickets(id text PRIMARY KEY,company_id uuid,user_id uuid);`);await require('../scripts/migrate-private-chat-views.cjs').migrate(db);await require('../scripts/migrate-chat-text-requests.cjs').migrate(db);await db.exec(fs.readFileSync(path.join(root,'migrations/20261204_direct_chat_delivery.sql'),'utf8'));const viewedMigration=fs.readFileSync(path.join(root,'migrations/20261205_direct_chat_viewed.sql'),'utf8');await db.exec(viewedMigration);await db.exec(viewedMigration);service=load('services/chatViews.ts');const app=express();app.use(express.json());app.use('/api',load('middleware/trialMiddleware.ts').subscriptionGate);app.use('/api/chat',load('routes/chatRoutes.ts').default);server=http.createServer(app);await new Promise(r=>server.listen(0,'127.0.0.1',r));url=`http://127.0.0.1:${server.address().port}`;});
-beforeEach(async()=>{await queue;afterQuery=beforeConnect=fault=undefined;trace=[];released=[];emissions=0;delete process.env.CHAT_DIRECT_DELIVERY_PREVIEW;delete process.env.CHAT_DIRECT_VIEWED_PREVIEW;process.env.COMPLIMENTARY_TESTER_IDENTITY='';await db.exec(`TRUNCATE chat_text_requests,chat_message_views,chat_messages,chat_attachments,chat_room_members,chat_rooms,support_tickets,users,companies CASCADE;
+beforeEach(async()=>{await queue;afterQuery=beforeConnect=fault=undefined;trace=[];released=[];emissions=0;delete process.env.CHAT_DIRECT_DELIVERY_PREVIEW;delete process.env.CHAT_DIRECT_VIEWED_PREVIEW;delete process.env.CHAT_DIRECT_VIEWED_PAUSED;process.env.COMPLIMENTARY_TESTER_IDENTITY='';await db.exec(`TRUNCATE chat_text_requests,chat_message_views,chat_messages,chat_attachments,chat_room_members,chat_rooms,support_tickets,users,companies CASCADE;
 INSERT INTO companies(id) VALUES('${company}'),('${other}');
 INSERT INTO users(id,company_id) VALUES('${alice}','${company}'),('${bob}','${company}'),('${eve}','${company}'),('${mallory}','${other}'),('${sponsor}','${company}');
 INSERT INTO chat_rooms(id,company_id) VALUES('direct','${company}'),('group','${company}'),('foreign','${other}'),('empty','${company}');
@@ -360,4 +360,42 @@ test('history advertises shared Viewed independently, without disclosing any gra
  await db.exec('ALTER TABLE chat_direct_viewed_receipts RENAME TO held_viewed_receipts');
  try {assert.equal((await history()).data.directTextViewedAvailable,undefined);}
  finally {await db.exec('ALTER TABLE held_viewed_receipts RENAME TO chat_direct_viewed_receipts');}
+});
+
+test('operational pause blocks all new and sender sharing but allows exact authenticated revocation',async()=>{
+ const consent='/room/direct/viewed-consent', receipts='/room/direct/viewed-receipts', eligibility='/room/direct/viewed-eligibility';
+ const own=sharingFields(await sharingScope()), peer=sharingFields(await sharingScope(bob));
+ const asSender=rows=>receipts+'?'+new URLSearchParams({...peer,messages:rows.map(m=>m.id+':'+m.view_version).join(',')});
+ process.env.CHAT_DIRECT_VIEWED_PREVIEW='true';
+ process.env.CHAT_DIRECT_DELIVERY_PREVIEW='true';
+ const optIn=await request(consent,{...own,enabled:true,expectedGrantId:null}), grantId=optIn.data.grantId;
+ assert.equal(optIn.status,200);assert.equal(optIn.data.paused,false);
+ const msg=await keyedViewedMessage(61), body=await input([msg]);
+ assert.equal((await request(receipts,{...body,grantId})).status,200);
+ assert.equal((await deliveryPost(body)).status,200);
+ assert.equal((await post(body)).status,200);
+ assert.deepEqual((await request(asSender([msg]),undefined,token(bob))).data.viewedIds,[msg.id]);
+ process.env.CHAT_DIRECT_VIEWED_PAUSED='true';
+ const cap=(await history()).data;
+ assert.equal(cap.directTextViewedSettingsAvailable,true);
+ assert.equal(cap.directTextViewedAvailable,undefined);
+ assert.equal(cap.directTextDeliveryAvailable,true);
+ for(const result of [await request(eligibility,{...body,grantId}),await request(receipts,{...body,grantId}),
+   await request(asSender([msg]),undefined,token(bob)),await request(consent,{...peer,enabled:true,expectedGrantId:null},token(bob))]){
+  assert.equal(result.status,409);assert.equal(result.data.code,'CHAT_VIEWED_PAUSED');assert.equal(result.cache,'private, no-store');
+ }
+ const settings=await request(consent+'?'+new URLSearchParams(own));
+ assert.equal(settings.data.grantId,grantId);assert.equal(settings.data.paused,true);
+ assert.equal((await request(consent,{...own,enabled:false,expectedGrantId:grantId},token(bob))).status,403);
+ assert.equal((await request(consent,{...own,enabled:false,expectedGrantId:uid(99)})).status,409);
+ const revoked=await request(consent,{...own,enabled:false,expectedGrantId:grantId});
+ assert.equal(revoked.status,200);assert.equal(revoked.data.grantId,null);assert.equal(revoked.data.paused,true);
+ assert.deepEqual((await deliveryLookup([msg])).data.deliveredIds,[msg.id]);assert.equal(await countRows(),1);
+ const during=await keyedViewedMessage(62);assert.equal((await history()).data.messages.at(-1).id,during.id);
+ delete process.env.CHAT_DIRECT_VIEWED_PAUSED;
+ const resumed=await request(consent+'?'+new URLSearchParams(own));
+ assert.equal(resumed.data.grantId,null);assert.equal(resumed.data.paused,false);
+ assert.deepEqual((await request(asSender([msg,during]),undefined,token(bob))).data.viewedIds,[]);
+ assert.equal((await request(receipts,{...body,grantId})).status,409);
+ assert.equal((await db.query('SELECT count(*)::int n FROM chat_direct_viewed_receipts')).rows[0].n,0);
 });

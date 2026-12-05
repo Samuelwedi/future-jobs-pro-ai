@@ -303,7 +303,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
         groupRoster?.accept(data.groupMemberPresentationAvailable === true ? next : null);
         viewsRef.current?.acceptHistory(data);
         directDelivery?.accept(data.directTextDeliveryAvailable === true ? next : null, data.messages);
-        viewedConsentController?.accept(data.directTextViewedAvailable === true ? next : null);
+        viewedConsentController?.accept(data.directTextViewedSettingsAvailable === true ? next : null, data.directTextViewedAvailable === true);
         return true;
       },
       isCurrent: session.isCurrent,
@@ -659,8 +659,11 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
           onClick={()=>viewedConsent ? viewedConsentRef.current?.close() : viewedConsentRef.current?.open()}>Read receipt settings</Button>
         {viewedConsent && <Box component="section" aria-label="Read receipt settings" sx={{pl:1,pb:1}}>
           <Typography variant="body2">This setting is for this chat only. It lets the other person see when you read new text messages sent after you turn sharing on. Turning it off removes the read receipts you shared in this chat.</Typography>
-          {viewedConsent.kind === 'ready' ? <Button size="small" sx={{color:palette.accent}}
-            onClick={()=>viewedConsentRef.current?.change(!viewedConsent.enabled)}>{viewedConsent.enabled ? 'Stop sharing read receipts' : 'Share read receipts'}</Button>
+          {viewedConsent.kind === 'ready' ? <>
+            {viewedConsent.paused && <Typography role="status">Read receipt sharing is paused. You can still turn off sharing for this chat.</Typography>}
+            {(!viewedConsent.paused || viewedConsent.enabled) && <Button size="small" sx={{color:palette.accent}}
+              onClick={()=>viewedConsentRef.current?.change(!viewedConsent.enabled)}>{viewedConsent.enabled ? 'Stop sharing read receipts' : 'Share read receipts'}</Button>}
+          </>
             : viewedConsent.kind === 'unavailable' ? <Alert severity="warning">Could not confirm your setting.
               <Button onClick={()=>viewedConsentRef.current?.refresh()}>Check setting</Button></Alert>
             : <Typography role="status">{viewedConsent.kind === 'saving' ? 'Saving setting…' : 'Checking setting…'}</Typography>}

@@ -96,7 +96,7 @@ function viewCountsPath(owner: ChatOwner) {
 
 function withoutViewMetadata(data: any): any {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return data;
-  const { viewContext: _context, senderPresentationAvailable: _presentations, groupMemberPresentationAvailable: _roster, directTextDeliveryAvailable: _delivery, directTextViewedAvailable: _viewed, ...legacy } = data;
+  const { viewContext: _context, senderPresentationAvailable: _presentations, groupMemberPresentationAvailable: _roster, directTextDeliveryAvailable: _delivery, directTextViewedAvailable: _viewed, directTextViewedSettingsAvailable: _viewedSettings, ...legacy } = data;
   if (Array.isArray(legacy.messages)) legacy.messages = legacy.messages.map((row: any) => {
     if (!row || typeof row !== 'object' || Array.isArray(row)) return row;
     const { view_version: _version, ...message } = row;

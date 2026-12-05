@@ -19,7 +19,7 @@ function fixture() {
  return {updates,availability,calls,controller,end(){live=false;}};
 }
 function answer(call,grantId,fields={}) {
- call.resolve({success:true,scope:call.scope,grantId,enabledAt:grantId===null?null:new Date(0).toISOString(),...fields});
+ call.resolve({success:true,scope:call.scope,grantId,enabledAt:grantId===null?null:new Date(0).toISOString(),paused:false,...fields});
 }
 test('only explicit gestures change the verified setting and use the exact grant',async()=>{
  const {controller:c,updates,availability,calls}=fixture();
@@ -57,9 +57,23 @@ test('stale membership, grant replacement, close, and account loss cannot publis
 });
 test('UI is authenticated history gated, ordinary one-to-one only, and exposes no automatic sharing',()=>{
  const chat=fs.readFileSync(path.join(root,'pages/Chat.tsx'),'utf8');
- assert.match(chat,/viewedConsentController\?\.accept\(data\.directTextViewedAvailable === true \? next : null\)/);
+ assert.match(chat,/viewedConsentController\?\.accept\(data\.directTextViewedSettingsAvailable === true \? next : null, data\.directTextViewedAvailable === true\)/);
  assert.match(chat,/showViewedConsent && room\?\.is_group === false/);
  assert.match(chat,/onClick=\{\(\)=>viewedConsentRef\.current\?\.change\(!viewedConsent\.enabled\)\}/);
  assert.match(chat,/Turning it off removes the read receipts/);
  assert.doesNotMatch(chat,/viewed-receipts|viewed-eligibility/);
+});
+
+test('sharing pause retires a pending response and offers only exact opt-out',async()=>{
+ const {controller:c,updates,calls}=fixture();
+ c.accept(scope,true);c.open();
+ c.accept(scope,false);
+ assert.equal(calls[0].guard(),false);
+ answer(calls[0],null);answer(calls[1],id(17),{paused:true});await tick();
+ assert.equal(updates.at(-1).enabled,true);assert.equal(updates.at(-1).paused,true);
+ c.change(false);assert.equal(calls[2].change.expectedGrantId,id(17));
+ answer(calls[2],null,{paused:true});await tick();c.change(true);
+ assert.equal(updates.at(-1).enabled,false);assert.equal(calls.length,3);
+ c.accept(scope,true);answer(calls[3],null,{paused:false});await tick();
+ c.change(true);assert.equal(calls.length,5);assert.equal(calls[4].change.expectedGrantId,null);
 });

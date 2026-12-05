@@ -64,9 +64,9 @@ test('sender profile read is room and auth scoped, no-store and refuses redirect
 test('legacy history fallback strips both private scope and sender profile capability',async()=>{
  const f=fixture();const session=f.chat.openChatSession('private-room',f.owner,()=>true);
  f.queue.push(async()=>response(400,{code:'CHAT_QUERY_INVALID'}),async()=>response(200,
-   {success:true,viewContext:{},senderPresentationAvailable:true,directTextViewedAvailable:true,messages:[{id:'a',view_version:'private'}]}));
+   {success:true,viewContext:{},senderPresentationAvailable:true,directTextViewedAvailable:true,directTextViewedSettingsAvailable:true,messages:[{id:'a',view_version:'private'}]}));
  const data=await session.readMessages({views:true});
- assert.equal(data.viewContext,undefined);assert.equal(data.senderPresentationAvailable,undefined);assert.equal(data.directTextViewedAvailable,undefined);
+ assert.equal(data.viewContext,undefined);assert.equal(data.senderPresentationAvailable,undefined);assert.equal(data.directTextViewedAvailable,undefined);assert.equal(data.directTextViewedSettingsAvailable,undefined);
  assert.equal(data.messages[0].view_version,undefined);
  assert.equal(f.calls.length,2);
 });
