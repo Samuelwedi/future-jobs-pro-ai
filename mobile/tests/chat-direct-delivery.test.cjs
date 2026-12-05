@@ -1,13 +1,15 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),ts=require('typescript');
-const {fixture,settle,message}=require('./helpers/chat-lifecycle.cjs');
+const {fixture,settle,message,source}=require('./helpers/chat-lifecycle.cjs');
+const schedule=new Map();let timerId=0;
+const flushTimers=()=>{for(const [id,callback] of [...schedule]) {schedule.delete(id);callback();}};
 function load(name) {
- const context={exports:{}};
+ const context={exports:{},setTimeout:fn=>{schedule.set(++timerId,fn);return timerId;},clearTimeout:id=>schedule.delete(id)};
  vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname,'../src/utils',name+'.ts'),'utf8'),{
   compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}
  }).outputText,context);
  return context.exports;
 }
-const {createMobileDirectTextDelivery}=load('chatDirectTextDelivery');
+const {createMobileDirectTextDelivery,mobileVisibleDeliveryPairs}=load('chatDirectTextDelivery');
 const {readViewContext}=load('chatViews');
 const id=n=>'00000000-0000-4000-a000-'+String(n).padStart(12,'0');
 const scope={actorId:id(1),companyId:id(2),roomId:'room',membershipInstanceId:id(3)};
@@ -51,7 +53,7 @@ test('a failed batch is not inferred or retried; foreground retirement fences bo
 });
 test('real screen admits only fresh foreground accepted history, not sockets, display-profile flag or the previous visit',async()=>{
  const f=fixture(),c=f.c,calls=[],updates=[],timers=new Set();
- c.createMobileDirectTextDelivery=createMobileDirectTextDelivery;c.readViewContext=readViewContext;c.setDeliverySnapshot=value=>updates.push(value);
+ c.createMobileDirectTextDelivery=createMobileDirectTextDelivery;c.mobileVisibleDeliveryPairs=mobileVisibleDeliveryPairs;c.readViewContext=readViewContext;c.setDeliverySnapshot=value=>updates.push(value);
  c.setInterval=fn=>{timers.add(fn);return fn;};c.clearInterval=fn=>timers.delete(fn);
  f.session.directTextDelivery=transport(calls);
  const exact={...scope,actorId:c.user.id,companyId:c.user.companyId};
@@ -80,4 +82,41 @@ test('an exact accepted page can hydrate only matching versionless socket text',
   assert.equal(f.c.mergeMessages([history],[live],true)[0].view_version,live.view_version);
  }
  f.cleanup();
+});
+
+test('51 recent rows cannot replace the two visible older confirmed rows on the next latest page',async()=>{
+ const calls=[],updates=[];
+ const recent=Array.from({length:51},(_,i)=>own(200+i)),older=[own(17),own(18)];
+ const loaded=new Map([...recent,...older].map(r=>[r.id,r]));
+ let visible=[];
+ const controller=createMobileDirectTextDelivery({isCurrent:()=>true,directTextDelivery:transport(calls)},
+  rows=>updates.push(rows),()=>{},()=>mobileVisibleDeliveryPairs(loaded,visible,scope.actorId));
+ controller.accept(scope,recent);
+ assert.equal(calls[0].pairs.length,50);answer(calls[0]);await settle();
+ visible=older.map(r=>r.id);
+ controller.accept(scope,older);answer(calls[1]);await settle();
+ controller.refreshSenders();answer(calls[2]);await settle();
+ controller.accept(scope,recent);answer(calls[3]);await settle();
+ assert.deepEqual(calls.map(c=>c.pairs.length),[50,2,2,2]);
+ assert.deepEqual(Array.from(updates.at(-1).keys()),visible);
+ loaded.set(older[0].id,{...older[0],view_version:id(999)});
+ controller.scheduleVisible();controller.scheduleVisible();flushTimers();
+ assert.equal(calls.length,5);
+ assert.equal(calls[4].pairs[0].viewVersion,id(999));
+ answer(calls[4],[]);await settle();
+ assert.equal(updates.at(-1).size,0,'revalidation failure/peer loss cannot retain unchecked positives');
+ controller.pause();controller.scheduleVisible();flushTimers();assert.equal(calls.length,5);
+ controller.dispose();
+});
+test('native clipped rows use a separate current-own exact selection; private dwell config remains intact',()=>{
+ const samples=[own(100),row(101),{...own(102),attachment_id:id(907)},{...own(103),view_version:'stale'},
+  ...Array.from({length:60},(_,i)=>own(200+i))];
+ const rows=new Map(samples.map(r=>[r.id,r]));
+ const pairs=mobileVisibleDeliveryPairs(rows,[id(777),id(100),id(100),...samples.slice(1).map(r=>r.id)],scope.actorId);
+ assert.equal(pairs.length,50);
+ assert.equal(pairs[0].id,id(100));
+ assert.deepEqual(Array.from(pairs.slice(1),p=>p.id),Array.from({length:49},(_,i)=>id(200+i)));
+ assert.match(source,/viewabilityConfig: views\.viewabilityConfig/);
+ assert.match(source,/itemVisiblePercentThreshold: 1/);
+ assert.match(source,/viewabilityConfigCallbackPairs=\{viewabilityConfigCallbackPairs\}/);
 });

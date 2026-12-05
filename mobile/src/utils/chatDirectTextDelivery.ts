@@ -12,11 +12,28 @@ function confirmed(data:any,scope:ViewContext,pairs:readonly ViewedMessage[],wri
   const expected=new Set(pairs.map(row=>row.id));
   return ids.every(id=>expected.delete(id)) ? ids as string[] : null;
 }
+export function mobileVisibleDeliveryPairs(rows: ReadonlyMap<string,Row>, ids: readonly string[], self:string): ViewedMessage[] {
+  const result:ViewedMessage[]=[], seen=new Set<string>();
+  for (const id of ids) {
+    if(result.length>=50) break;
+    const row=rows.get(id);
+    if (!seen.has(id) && uuid(id) && row?.id===id && row.sender_id===self
+      && row.attachment_id===null && typeof row.message==='string' && row.message.trim() && uuid(row.view_version)) {
+      seen.add(id);
+      result.push({id,viewVersion:row.view_version});
+    }
+  }
+  return result;
+}
 export function createMobileDirectTextDelivery(session:Session,
-  publish:(matched:ReadonlyMap<string,string>|null)=>void, capability:(active:boolean)=>void) {
+  publish:(matched:ReadonlyMap<string,string>|null)=>void, capability:(active:boolean)=>void, visible:()=>ViewedMessage[]=()=>[]) {
   let scope:ViewContext|null=null, stopped=false, active=false, epoch=0;
   let queued:{scope:ViewContext;incoming:ViewedMessage[];outgoing:ViewedMessage[]}|null=null;
   let latestOutgoing: ViewedMessage[]=[];
+  let senderKey='', scheduled:ReturnType<typeof setTimeout>|null=null;
+  const key=(pairs:readonly ViewedMessage[])=>pairs.map(p=>p.id+':'+p.viewVersion).join(',');
+  const clearSchedule=()=>{ if(scheduled!==null) clearTimeout(scheduled); scheduled=null; };
+  const selected=(fallback:ViewedMessage[])=>{const rows=visible().slice(0,50);return rows.length ? rows : fallback;};
   const acked=new Map<string,string>(), delivered=new Map<string,string>();
   const drain=async()=>{
     if (stopped || active || !queued || !session.isCurrent()) return;
@@ -35,17 +52,20 @@ export function createMobileDirectTextDelivery(session:Session,
           while(acked.size>1000) acked.delete(acked.keys().next().value!);
         } catch { break; /* No persistent queue or inferred acknowledgement. */ }
       }
-      if (job.outgoing.length && current()) {
+      if (!current()) return;
+      const outgoing=selected(job.outgoing);
+      senderKey=key(outgoing);
+      if (outgoing.length) {
         try {
-          const result=await session.directTextDelivery(job.scope,job.outgoing,false,current);
+          const result=await session.directTextDelivery(job.scope,outgoing,false,current);
           if (!current()) return;
-          const ids=confirmed(result,job.scope,job.outgoing,false);
+          const ids=confirmed(result,job.scope,outgoing,false);
           // A peer membership can change without changing the sender's own
           // scope. Never carry forward positive rows not checked in this read.
           delivered.clear();
           if (ids) {
             const positive=new Set(ids);
-            for (const pair of job.outgoing) if (positive.has(pair.id)) delivered.set(pair.id,pair.viewVersion);
+            for (const pair of outgoing) if (positive.has(pair.id)) delivered.set(pair.id,pair.viewVersion);
           }
           publish(new Map(delivered));
         } catch { if(current()) { delivered.clear(); publish(null); } }
@@ -56,6 +76,7 @@ export function createMobileDirectTextDelivery(session:Session,
     accept(next:ViewContext|null,rows:readonly Row[]=[]) {
       if(stopped || !session.isCurrent()) return;
       if(!same(scope,next)) {
+        clearSchedule(); senderKey='';
         epoch++; scope=next ? {...next} : null; queued=null; latestOutgoing=[]; acked.clear(); delivered.clear(); publish(null); capability(Boolean(next));
       }
       if(!scope || rows.length > 200) return;
@@ -72,11 +93,22 @@ export function createMobileDirectTextDelivery(session:Session,
       void drain();
     },
     refreshSenders() {
-      if (stopped || active || queued || !scope || !latestOutgoing.length || !session.isCurrent()) return;
+      if (stopped || active || queued || !scope || !session.isCurrent()) return;
+      if (!selected(latestOutgoing).length) return;
       queued={scope,incoming:[],outgoing:latestOutgoing};
       void drain();
     },
-    pause() { epoch++; scope=null; queued=null; latestOutgoing=[]; acked.clear(); delivered.clear(); publish(null); capability(false); },
-    dispose() { epoch++; stopped=true; scope=null; queued=null; latestOutgoing=[]; acked.clear(); delivered.clear(); },
+    scheduleVisible() {
+      if (stopped || scheduled!==null || !scope || !session.isCurrent()) return;
+      scheduled=setTimeout(()=>{
+        scheduled=null;
+        if (stopped || queued || !scope || !session.isCurrent()) return;
+        if (key(selected(latestOutgoing))===senderKey) return;
+        queued={scope,incoming:[],outgoing:latestOutgoing};
+        void drain();
+      },150);
+    },
+    pause() { clearSchedule(); senderKey=''; epoch++; scope=null; queued=null; latestOutgoing=[]; acked.clear(); delivered.clear(); publish(null); capability(false); },
+    dispose() { clearSchedule(); epoch++; stopped=true; scope=null; queued=null; latestOutgoing=[]; acked.clear(); delivered.clear(); },
   };
 }

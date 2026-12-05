@@ -4,7 +4,7 @@ import MediaAttachment from '../components/MediaAttachment';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import {
-  View, Text, StyleSheet, FlatList, TextInput, TouchableOpacity, KeyboardAvoidingView, Keyboard, Platform, Image, ActivityIndicator, ScrollView, AppState,
+  View, Text, StyleSheet, FlatList, TextInput, TouchableOpacity, KeyboardAvoidingView, Keyboard, Platform, Image, ActivityIndicator, ScrollView, AppState, type ViewToken,
 } from 'react-native';
 import { useNavigation, useRoute, useIsFocused } from '@react-navigation/native';
 import { useAuth } from '../context/AuthContext';
@@ -16,7 +16,7 @@ import { createChatTextIntent, ChatTextIntent, ChatTextRecord, ChatTextSnapshot,
 import { useChatSenderPresentation } from '../hooks/useChatSenderPresentation';
 import { senderPresentationScope } from '../utils/chatSenderPresentation';
 import { createGroupRoster, type RosterState } from '../utils/chatGroupRoster';
-import { createMobileDirectTextDelivery } from '../utils/chatDirectTextDelivery';
+import { createMobileDirectTextDelivery, mobileVisibleDeliveryPairs } from '../utils/chatDirectTextDelivery';
 import { readViewContext } from '../utils/chatViews';
 import { useChatViews } from '../hooks/useChatViews';
 import { MaterialIcons } from '@expo/vector-icons';
@@ -161,6 +161,9 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
   const scrollAfterLayout = useRef(false);
   const historyRef = useRef<ReturnType<typeof createChatHistory> | null>(null);
   const [history, setHistory] = useState(emptyHistoryView);
+  const visibleDeliveryIds = useRef<string[]>([]);
+  const deliveryMessages = useRef<ReadonlyMap<string,any>>(new Map());
+  deliveryMessages.current = useMemo(() => new Map(messages.map(row => [row.id,row])), [messages]);
   const deliveryRef = useRef<ReturnType<typeof createMobileDirectTextDelivery> | null>(null);
   const [deliverySnapshot, setDeliverySnapshot] = useState<{ session: ChatSession; rows: ReadonlyMap<string,string> } | null>(null);
   const deliveryRows = AppState.currentState === 'active' && deliverySnapshot?.session === sessionRef.current
@@ -185,10 +188,19 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
   });
 
   const listPresentation = useMemo(() => ({ appearance, senderRows: senderPresentation.rows, deliveryRows }), [appearance, senderPresentation.rows, deliveryRows]);
-  const onViewableItemsChanged = useRef((event: Parameters<ReturnType<typeof useChatViews>['onViewableItemsChanged']>[0]) => {
-    views.onViewableItemsChanged(event);
-    senderPresentation.viewable(event.viewableItems);
-  }).current;
+  const viewabilityConfigCallbackPairs = useRef([
+    {viewabilityConfig: views.viewabilityConfig, onViewableItemsChanged: (event: Parameters<ReturnType<typeof useChatViews>['onViewableItemsChanged']>[0]) => {
+      views.onViewableItemsChanged(event);
+      senderPresentation.viewable(event.viewableItems);
+    }},
+    // Partial rows matter to lookup priority, not to private viewed/dwell.
+    {viewabilityConfig: {itemVisiblePercentThreshold: 1}, onViewableItemsChanged: ({viewableItems}: {viewableItems: ViewToken[]}) => {
+      visibleDeliveryIds.current = viewableItems.filter(token => token.isViewable && typeof token.item?.id === 'string')
+        .map(token => token.item.id);
+      deliveryRef.current?.scheduleVisible();
+    }},
+  ]).current;
+  useEffect(() => { deliveryRef.current?.scheduleVisible(); }, [messages]);
 
   useEffect(() => {
     const show = Keyboard.addListener('keyboardDidShow', () => {
@@ -248,7 +260,8 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
         };
         const directDelivery = ordinary ? createMobileDirectTextDelivery({
           isCurrent: foregroundDelivery, directTextDelivery: session.directTextDelivery,
-        }, rows => setDeliverySnapshot(rows ? {session,rows} : null), pollDelivery) : null;
+        }, rows => setDeliverySnapshot(rows ? {session,rows} : null), pollDelivery,
+          () => mobileVisibleDeliveryPairs(deliveryMessages.current, visibleDeliveryIds.current, user.id)) : null;
         deliveryRef.current = directDelivery;
         const pauseDelivery = () => { deliveryEpoch++; deliveryNeedsHistory=false; directDelivery?.pause(); };
         const deliveryReads = new WeakMap<object, number>();
@@ -311,6 +324,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
             const deliveryScope = fromCurrentVisit && data.success === true && data.directTextDeliveryAvailable === true
               ? readViewContext(data.viewContext, user, roomId) : null;
             if (changed) {
+              visibleDeliveryIds.current = [];
               pauseDelivery();
               if (deliveryScope) { deliveryNeedsHistory=true; pollDelivery(true); }
               roomScopeRevision.current++;
@@ -730,7 +744,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
       <FlatList ref={flatListRef} data={messages} extraData={listPresentation} renderItem={renderItem} keyExtractor={item => item.id}
         contentContainerStyle={styles.listContent} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
         maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
-        viewabilityConfig={views.viewabilityConfig} onViewableItemsChanged={onViewableItemsChanged}
+        viewabilityConfigCallbackPairs={viewabilityConfigCallbackPairs}
         scrollEventThrottle={16}
         onScroll={({ nativeEvent }) => {
           views.scroll();

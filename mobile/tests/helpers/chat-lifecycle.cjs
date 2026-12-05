@@ -39,7 +39,7 @@ function fixture() {
     flatListRef: { current: { scrollToEnd: () => events.push(['scroll']) } },
     historyRef: { current: null }, nearBottom: { current: true }, scrollAfterLayout: { current: false }, createChatHistory,
     senderPresentation: { accept() {} }, senderPresentationScope: () => null,
-    deliveryRef:{current:null}, setDeliverySnapshot(){}, readViewContext:()=>null,
+    deliveryRef:{current:null}, visibleDeliveryIds:{current:[]}, deliveryMessages:{current:new Map()}, setDeliverySnapshot(){}, readViewContext:()=>null,
     createMobileDirectTextDelivery:()=>({accept(){},pause(){},dispose(){}}),
     rosterRef:{current:null}, setRosterAccess(){}, setRosterSnapshot(){},
     createGroupRoster:()=>({accept(){},close(){},dispose(){}}),
