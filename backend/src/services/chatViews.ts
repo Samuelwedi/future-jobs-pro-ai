@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { pool } from '../config/database';
 import { hasComplimentaryAccess } from './complimentaryAccess';
@@ -112,8 +113,11 @@ function deliveryStale(): never {
 }
 
 async function directDeliveryTransaction<T>(identity: ViewIdentity, input: DeliveryScope,
-  work: (client: PoolClient, peer: {userId:string; membershipId:string})=>Promise<T>, write: boolean) {
-  if (process.env.CHAT_DIRECT_DELIVERY_PREVIEW !== 'true') {
+  work: (client: PoolClient, peer: {userId:string; membershipId:string})=>Promise<T>, write: boolean, viewed=false) {
+  if (viewed && process.env.CHAT_DIRECT_VIEWED_PREVIEW !== 'true') {
+    throw new ChatViewError(404,'CHAT_VIEWED_DISABLED','Shared viewed receipts are unavailable.');
+  }
+  if (!viewed && process.env.CHAT_DIRECT_DELIVERY_PREVIEW !== 'true') {
     throw new ChatViewError(404,'CHAT_DELIVERY_DISABLED','Direct delivery receipts are unavailable.');
   }
   assertIdentity(identity,input);
@@ -135,7 +139,14 @@ async function directDeliveryTransaction<T>(identity: ViewIdentity, input: Deliv
       ORDER BY member.user_id LIMIT 3 FOR SHARE OF member`,[input.roomId]);
     const peer = rows.find(row=>row.user_id!==identity.userId);
     if (rows.length!==2 || !rows.some(row=>row.user_id===identity.userId && row.membership_instance_id===input.membershipInstanceId)
-      || !peer || !peer.active || peer.company_id!==input.expectedCompanyId || !uuid(peer.membership_instance_id)) return deliveryStale();
+      || !peer || !peer.active || peer.company_id!==input.expectedCompanyId || !uuid(peer.membership_instance_id)) {
+      return viewed ? viewedStale() : deliveryStale();
+    }
+    // The peer's company and active state must remain valid when sharing.
+    if (viewed && !(await client.query(`SELECT id FROM users WHERE id=$1::uuid
+      AND company_id=$2::uuid AND COALESCE(is_active,TRUE)=TRUE FOR SHARE`,[peer.user_id,input.expectedCompanyId])).rowCount) {
+      return viewedStale();
+    }
     const value = await work(client,{userId:peer.user_id,membershipId:peer.membership_instance_id});
     recheck();
     if (write) {
@@ -150,6 +161,7 @@ async function directDeliveryTransaction<T>(identity: ViewIdentity, input: Deliv
   } catch (error) {
     if (committing) {
       discard = true;
+      if (viewed) throw new ChatViewError(503,'CHAT_VIEWED_UNCERTAIN','Confirmation was lost. Refresh the conversation before trying again.');
       throw new ChatViewError(503,'CHAT_DELIVERY_UNCERTAIN','Delivery confirmation was lost. Retry only the same received message versions.');
     }
     if (begun) { try { await client.query('ROLLBACK'); } catch { discard = true; } }
@@ -190,6 +202,96 @@ export async function readDirectDelivery(identity:ViewIdentity,input:ViewRequest
       ORDER BY m.id`,[input.roomId,input.expectedCompanyId,identity.userId,input.membershipInstanceId,peer.membershipId,input.messages.map(m=>m.id),input.messages.map(m=>m.viewVersion)]);
     return {success:true as const,scope:deliveryContext(input),deliveredIds:rows.map(row=>row.id)};
   },false);
+}
+
+function viewedStale(): never {
+  throw new ChatViewError(409,'CHAT_VIEWED_STALE','Refresh the conversation and its sharing setting.');
+}
+
+type ViewedConsent = DeliveryScope & { enabled:boolean; expectedGrantId:string|null };
+type SharedViewedRequest = ViewRequest & { grantId:string };
+function parseViewedScope(roomId:unknown,value:Record<string,unknown>):DeliveryScope {
+  // Apply the same strict room, UUID and support-room policy as private views.
+  const {roomId:room,expectedActorId,expectedCompanyId,membershipInstanceId}=parseViewRequest(roomId,{
+    ...value,messages:[{id:value.expectedActorId,viewVersion:value.membershipInstanceId}],
+  });
+  return {roomId:room,expectedActorId,expectedCompanyId,membershipInstanceId};
+}
+export function parseViewedConsentRead(roomId:unknown,value:Record<string,unknown>):DeliveryScope {
+  if (!value || Object.keys(value).length!==3) return invalid();
+  return parseViewedScope(roomId,value);
+}
+export function parseViewedConsentWrite(roomId:unknown,value:any):ViewedConsent {
+  if (!value || typeof value!=='object' || Array.isArray(value)) return invalid();
+  const {enabled,expectedGrantId,...scope}=value;
+  if (enabled===true ? expectedGrantId!==null : enabled!==false || !uuid(expectedGrantId)) return invalid();
+  return {...parseViewedConsentRead(roomId,scope),enabled,expectedGrantId};
+}
+export function parseSharedViewedWrite(roomId:unknown,value:any):SharedViewedRequest {
+  if (!value || typeof value!=='object' || Array.isArray(value)) return invalid();
+  const {grantId,...body}=value;
+  if (!uuid(grantId)) return invalid();
+  return {...parseViewRequest(roomId,body),grantId};
+}
+export async function readViewedConsent(identity:ViewIdentity,input:DeliveryScope) {
+  return directDeliveryTransaction(identity,input,async(client,peer)=>{
+    const {rows}=await client.query(`SELECT grant_id, enabled_at FROM chat_direct_viewed_grants
+      WHERE recipient_membership_id=$1::uuid AND sender_membership_id=$2::uuid FOR SHARE`,
+    [input.membershipInstanceId,peer.membershipId]);
+    return {success:true as const,scope:deliveryContext(input),grantId:rows[0]?.grant_id ?? null,enabledAt:rows[0]?.enabled_at ?? null};
+  },false,true);
+}
+export async function changeViewedConsent(identity:ViewIdentity,input:ViewedConsent) {
+  return directDeliveryTransaction(identity,input,async(client,peer)=>{
+    const grantId=input.enabled ? randomUUID() : null;
+    const result = grantId ? await client.query(`INSERT INTO chat_direct_viewed_grants
+      (recipient_membership_id,sender_membership_id,grant_id) VALUES($1::uuid,$2::uuid,$3::uuid)
+      ON CONFLICT DO NOTHING RETURNING grant_id,enabled_at`,[input.membershipInstanceId,peer.membershipId,grantId])
+      : await client.query(`DELETE FROM chat_direct_viewed_grants
+        WHERE recipient_membership_id=$1::uuid AND sender_membership_id=$2::uuid AND grant_id=$3::uuid RETURNING grant_id`,
+        [input.membershipInstanceId,peer.membershipId,input.expectedGrantId]);
+    if (result.rowCount!==1) return viewedStale();
+    return {success:true as const,scope:deliveryContext(input),grantId,enabledAt:grantId ? result.rows[0].enabled_at : null};
+  },true,true);
+}
+export async function acknowledgeSharedViewed(identity:ViewIdentity,input:SharedViewedRequest) {
+  return directDeliveryTransaction(identity,input,async(client,peer)=>{
+    // Match and lock the *current* grant before validating any message.
+    const grant=await client.query(`SELECT grant_id FROM chat_direct_viewed_grants
+      WHERE recipient_membership_id=$1::uuid AND sender_membership_id=$2::uuid AND grant_id=$3::uuid FOR SHARE`,
+    [input.membershipInstanceId,peer.membershipId,input.grantId]);
+    if(grant.rowCount!==1) return viewedStale();
+    const requested=[...input.messages].sort((a,b)=>a.id.localeCompare(b.id));
+    const messages=(await client.query(`SELECT m.id,m.view_version FROM chat_messages m
+      JOIN chat_direct_viewed_grants g ON g.grant_id=$5::uuid AND g.recipient_membership_id=$6::uuid
+      WHERE m.room_id=$1 AND m.company_id=$2::uuid AND m.sender_id=$3::uuid AND m.id=ANY($4::uuid[])
+        AND m.attachment_id IS NULL AND btrim(m.message)<>'' AND m.created_at>g.enabled_at
+      ORDER BY m.id FOR SHARE OF m`,[input.roomId,input.expectedCompanyId,peer.userId,requested.map(m=>m.id),input.grantId,input.membershipInstanceId])).rows;
+    if(messages.length!==requested.length||messages.some((m,i)=>m.id!==requested[i].id||m.view_version!==requested[i].viewVersion)) return viewedStale();
+    await client.query(`INSERT INTO chat_direct_viewed_receipts
+      (recipient_membership_id,sender_membership_id,grant_id,message_id,viewed_version)
+      SELECT $1::uuid,$2::uuid,$3::uuid,observed.id,observed.version
+      FROM unnest($4::uuid[],$5::uuid[]) AS observed(id,version)
+      ORDER BY observed.id ON CONFLICT (recipient_membership_id,sender_membership_id,grant_id,message_id)
+      DO UPDATE SET viewed_version=EXCLUDED.viewed_version
+      WHERE chat_direct_viewed_receipts.viewed_version IS DISTINCT FROM EXCLUDED.viewed_version`,
+    [input.membershipInstanceId,peer.membershipId,input.grantId,requested.map(m=>m.id),requested.map(m=>m.viewVersion)]);
+    return {success:true as const,scope:deliveryContext(input),acknowledgedIds:input.messages.map(m=>m.id)};
+  },true,true);
+}
+export async function readSharedViewed(identity:ViewIdentity,input:ViewRequest) {
+  return directDeliveryTransaction(identity,input,async(client,peer)=>{
+    const {rows}=await client.query(`SELECT m.id FROM chat_messages m
+      JOIN unnest($6::uuid[],$7::uuid[]) AS requested(id,version) ON requested.id=m.id AND requested.version=m.view_version
+      JOIN chat_direct_viewed_grants g ON g.sender_membership_id=$4::uuid AND g.recipient_membership_id=$5::uuid
+      JOIN chat_direct_viewed_receipts r ON r.sender_membership_id=g.sender_membership_id
+        AND r.recipient_membership_id=g.recipient_membership_id AND r.grant_id=g.grant_id
+        AND r.message_id=m.id AND r.viewed_version=m.view_version
+      WHERE m.room_id=$1 AND m.company_id=$2::uuid AND m.sender_id=$3::uuid
+        AND m.attachment_id IS NULL AND btrim(m.message)<>'' AND m.created_at>g.enabled_at
+      ORDER BY m.id FOR SHARE OF g,m`,[input.roomId,input.expectedCompanyId,identity.userId,input.membershipInstanceId,peer.membershipId,input.messages.map(m=>m.id),input.messages.map(m=>m.viewVersion)]);
+    return {success:true as const,scope:deliveryContext(input),viewedIds:rows.map(r=>r.id)};
+  },false,true);
 }
 
 export async function acknowledgeChatViews(identity: ViewIdentity, input: ViewRequest) {

@@ -37,8 +37,8 @@ CREATE TABLE chat_rooms(id text PRIMARY KEY,company_id uuid REFERENCES companies
 CREATE TABLE chat_room_members(room_id text REFERENCES chat_rooms(id) ON DELETE CASCADE,user_id uuid REFERENCES users(id),PRIMARY KEY(room_id,user_id));
 CREATE TABLE chat_attachments(id uuid PRIMARY KEY,room_id text,filename text,mime_type text,size_bytes integer,storage_public_id text,created_at timestamptz);
 CREATE TABLE chat_messages(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),sender_id uuid REFERENCES users(id),company_id uuid REFERENCES companies(id),message text,room_id text,attachment_id uuid,created_at timestamptz DEFAULT now());
-CREATE TABLE support_tickets(id text PRIMARY KEY,company_id uuid,user_id uuid);`);await require('../scripts/migrate-private-chat-views.cjs').migrate(db);await require('../scripts/migrate-chat-text-requests.cjs').migrate(db);await db.exec(fs.readFileSync(path.join(root,'migrations/20261204_direct_chat_delivery.sql'),'utf8'));service=load('services/chatViews.ts');const app=express();app.use(express.json());app.use('/api',load('middleware/trialMiddleware.ts').subscriptionGate);app.use('/api/chat',load('routes/chatRoutes.ts').default);server=http.createServer(app);await new Promise(r=>server.listen(0,'127.0.0.1',r));url=`http://127.0.0.1:${server.address().port}`;});
-beforeEach(async()=>{await queue;afterQuery=beforeConnect=fault=undefined;trace=[];released=[];emissions=0;delete process.env.CHAT_DIRECT_DELIVERY_PREVIEW;process.env.COMPLIMENTARY_TESTER_IDENTITY='';await db.exec(`TRUNCATE chat_text_requests,chat_message_views,chat_messages,chat_attachments,chat_room_members,chat_rooms,support_tickets,users,companies CASCADE;
+CREATE TABLE support_tickets(id text PRIMARY KEY,company_id uuid,user_id uuid);`);await require('../scripts/migrate-private-chat-views.cjs').migrate(db);await require('../scripts/migrate-chat-text-requests.cjs').migrate(db);await db.exec(fs.readFileSync(path.join(root,'migrations/20261204_direct_chat_delivery.sql'),'utf8'));const viewedMigration=fs.readFileSync(path.join(root,'migrations/20261205_direct_chat_viewed.sql'),'utf8');await db.exec(viewedMigration);await db.exec(viewedMigration);service=load('services/chatViews.ts');const app=express();app.use(express.json());app.use('/api',load('middleware/trialMiddleware.ts').subscriptionGate);app.use('/api/chat',load('routes/chatRoutes.ts').default);server=http.createServer(app);await new Promise(r=>server.listen(0,'127.0.0.1',r));url=`http://127.0.0.1:${server.address().port}`;});
+beforeEach(async()=>{await queue;afterQuery=beforeConnect=fault=undefined;trace=[];released=[];emissions=0;delete process.env.CHAT_DIRECT_DELIVERY_PREVIEW;delete process.env.CHAT_DIRECT_VIEWED_PREVIEW;process.env.COMPLIMENTARY_TESTER_IDENTITY='';await db.exec(`TRUNCATE chat_text_requests,chat_message_views,chat_messages,chat_attachments,chat_room_members,chat_rooms,support_tickets,users,companies CASCADE;
 INSERT INTO companies(id) VALUES('${company}'),('${other}');
 INSERT INTO users(id,company_id) VALUES('${alice}','${company}'),('${bob}','${company}'),('${eve}','${company}'),('${mallory}','${other}'),('${sponsor}','${company}');
 INSERT INTO chat_rooms(id,company_id) VALUES('direct','${company}'),('group','${company}'),('foreign','${other}'),('empty','${company}');
@@ -170,4 +170,87 @@ test('delivery write rolls back on a database failure and exact retry is safe af
  assert.equal(released.at(-1),true);
  assert.equal((await deliveryPost(body)).status,200);assert.equal(await deliveryCount(),1);
  assert.equal(emissions,0);
+});
+
+const identity=(userId=alice)=>({userId,requestCompanyId:company,claimedCompanyId:company});
+async function sharingScope(actor=alice,room='direct'){
+ const {messages,...value}=await input([],room,actor);
+ return service.parseViewedConsentRead(room,value);
+}
+const sharingFields=({roomId,...value})=>value;
+const sharedBody=async(records,grantId)=>service.parseSharedViewedWrite('direct',{...await input(records),grantId});
+const share=async(scope,enabled,expectedGrantId)=>service.changeViewedConsent(identity(scope.expectedActorId),
+ service.parseViewedConsentWrite(scope.roomId,{...sharingFields(scope),enabled,expectedGrantId}));
+const sharedLookup=async(records,actor=bob)=>service.readSharedViewed(identity(actor),service.parseViewRequest('direct',await input(records,'direct',actor)));
+test('shared Viewed defaults off; optional tables are not touched even when delivery is enabled',async()=>{
+ process.env.CHAT_DIRECT_DELIVERY_PREVIEW='true';
+ const scope=await sharingScope(), message=await insert();
+ for(const run of [()=>service.readViewedConsent(identity(),scope),()=>share(scope,true,null),()=>sharedLookup([message]),async()=>service.acknowledgeSharedViewed(identity(),await sharedBody([message],uid(90)))]){
+  await assert.rejects(run(),{code:'CHAT_VIEWED_DISABLED'});
+ }
+ assert.equal(trace.some(op=>/chat_direct_viewed/.test(op.sql)),false);
+});
+test('shared Viewed is prospective, private evidence is never exposed, and revoking removes only shared evidence',async()=>{
+ process.env.CHAT_DIRECT_VIEWED_PREVIEW='true';
+ const before=await insert(), scope=await sharingScope();
+ await post(await input([before]));assert.equal(await countRows(),1);
+ assert.deepEqual((await sharedLookup([before])).viewedIds,[]);
+ assert.equal((await service.readViewedConsent(identity(),scope)).grantId,null);
+ const grant=await share(scope,true,null);assert.match(grant.grantId,/^[0-9a-f-]{36}$/);assert(grant.enabledAt);
+ await assert.rejects(share(scope,true,null),{code:'CHAT_VIEWED_STALE'});
+ await assert.rejects(service.acknowledgeSharedViewed(identity(),await sharedBody([before],grant.grantId)),{code:'CHAT_VIEWED_STALE'});
+ const future=await insert(21,bob,'direct',company,new Date(Date.now()+10000).toISOString());
+ const outgoing=await insert(22,alice,'direct',company,new Date(Date.now()+10000).toISOString());
+ const request=await sharedBody([future],grant.grantId);
+ assert.deepEqual((await service.acknowledgeSharedViewed(identity(),request)).acknowledgedIds,[future.id]);
+ await service.acknowledgeSharedViewed(identity(),request);
+ const result=await sharedLookup([before,future,outgoing]);
+ assert.deepEqual(Object.keys(result),['success','scope','viewedIds']);assert.deepEqual(result.viewedIds,[future.id]);
+ assert.deepEqual((await sharedLookup([future],alice)).viewedIds,[]);
+ assert.equal((await service.readViewedConsent(identity(bob),await sharingScope(bob))).grantId,null);
+ await assert.rejects(share(scope,false,uid(900)),{code:'CHAT_VIEWED_STALE'});
+ assert.equal((await share(scope,false,grant.grantId)).enabledAt,null);
+ assert.deepEqual((await sharedLookup([future])).viewedIds,[]);
+ assert.equal(await countRows(),1);
+ assert.equal((await db.query('SELECT count(*)::int n FROM chat_direct_viewed_receipts')).rows[0].n,0);
+ const replacement=await share(scope,true,null);assert.notEqual(replacement.grantId,grant.grantId);
+ await assert.rejects(service.acknowledgeSharedViewed(identity(),request),{code:'CHAT_VIEWED_STALE'});
+ assert.equal(emissions,0);
+});
+test('shared Viewed rejects foreign, old, edited, attached and null-date text and never survives peer rejoin',async()=>{
+ process.env.CHAT_DIRECT_VIEWED_PREVIEW='true';
+ const scope=await sharingScope();
+ const g=await share(scope,true,null), now=new Date(Date.now()+10000).toISOString();
+ const m=await insert(21,bob,'direct',company,now),attached=await insert(22,bob,'direct',company,now),nullDate=await insert(23,bob,'direct',company,null);
+ const self=await insert(24,alice,'direct',company,now);
+ await db.query('UPDATE chat_messages SET attachment_id=$1 WHERE id=$2',[uid(910),attached.id]);
+ for(const invalidRow of [attached,nullDate,self,{...m,id:uid(777)},{...m,view_version:uid(888)}]){
+  const body=await sharedBody([invalidRow],g.grantId);
+  await assert.rejects(service.acknowledgeSharedViewed(identity(),body),{code:'CHAT_VIEWED_STALE'});
+ }
+ const good=await sharedBody([m],g.grantId);
+ await assert.rejects(service.acknowledgeSharedViewed(identity(bob),good),{code:'CHAT_VIEW_SCOPE_MISMATCH'});
+ await service.acknowledgeSharedViewed(identity(),good);
+ await db.query("UPDATE chat_messages SET message='a newer version' WHERE id=$1",[m.id]);
+ assert.deepEqual((await sharedLookup([m])).viewedIds,[]);
+ await db.query("DELETE FROM chat_room_members WHERE room_id='direct' AND user_id=$1",[bob]);
+ await db.query("INSERT INTO chat_room_members(room_id,user_id) VALUES('direct',$1)",[bob]);
+ assert.equal((await service.readViewedConsent(identity(),scope)).grantId,null);
+ assert.deepEqual((await sharedLookup([m])).viewedIds,[]);
+ await assert.rejects(service.acknowledgeSharedViewed(identity(),good),{code:'CHAT_VIEWED_STALE'});
+ await db.exec("UPDATE chat_rooms SET is_group=TRUE WHERE id='direct'");
+ await assert.rejects(share(scope,true,null),{code:'CHAT_VIEWED_STALE'});
+});
+test('shared Viewed consent and acknowledgement parsers reject implicit consent, unknown scope and invalid grants',async()=>{
+ const scope=sharingFields(await sharingScope());
+ for(const value of [
+  {...scope,enabled:true},{...scope,enabled:'true',expectedGrantId:null},
+  {...scope,enabled:false,expectedGrantId:null},{...scope,enabled:true,expectedGrantId:uid(93)},
+  {...scope,enabled:true,expectedGrantId:null,viewerId:bob},{...scope,enabled:false,expectedGrantId:'fake'},
+ ])assert.throws(()=>service.parseViewedConsentWrite('direct',value),{code:'CHAT_VIEW_INVALID'});
+ assert.throws(()=>service.parseViewedConsentRead('support-ticket-one',scope),{code:'CHAT_VIEW_INVALID'});
+ const m=await insert(), request=await input([m]);
+ for(const value of [{...request,grantId:null},{...request,grantId:uid(93),viewedAt:new Date().toISOString()},
+  {...request,grantId:uid(93),messages:[...request.messages,...request.messages]},
+ ])assert.throws(()=>service.parseSharedViewedWrite('direct',value),{code:'CHAT_VIEW_INVALID'});
 });
