@@ -172,6 +172,12 @@ test('delivery write rolls back on a database failure and exact retry is safe af
  assert.equal(emissions,0);
 });
 
+async function keyedViewedMessage(n,sender=bob) {
+ const r=await request('/message-requests',{expectedActorId:sender,expectedCompanyId:company,
+  requestKey:'viewed-test-key-'+n,roomId:'direct',message:'Synthetic keyed text '+n},token(sender));
+ assert.equal(r.status,200,JSON.stringify(r.data));
+ return r.data.message;
+}
 const identity=(userId=alice)=>({userId,requestCompanyId:company,claimedCompanyId:company});
 async function sharingScope(actor=alice,room='direct'){
  const {messages,...value}=await input([],room,actor);
@@ -199,8 +205,8 @@ test('shared Viewed is prospective, private evidence is never exposed, and revok
  const grant=await share(scope,true,null);assert.match(grant.grantId,/^[0-9a-f-]{36}$/);assert(grant.enabledAt);
  await assert.rejects(share(scope,true,null),{code:'CHAT_VIEWED_STALE'});
  await assert.rejects(service.acknowledgeSharedViewed(identity(),await sharedBody([before],grant.grantId)),{code:'CHAT_VIEWED_STALE'});
- const future=await insert(21,bob,'direct',company,new Date(Date.now()+10000).toISOString());
- const outgoing=await insert(22,alice,'direct',company,new Date(Date.now()+10000).toISOString());
+ const future=await keyedViewedMessage(21);
+ const outgoing=await keyedViewedMessage(22,alice);
  const request=await sharedBody([future],grant.grantId);
  assert.deepEqual((await service.acknowledgeSharedViewed(identity(),request)).acknowledgedIds,[future.id]);
  await service.acknowledgeSharedViewed(identity(),request);
@@ -215,13 +221,13 @@ test('shared Viewed is prospective, private evidence is never exposed, and revok
  assert.equal((await db.query('SELECT count(*)::int n FROM chat_direct_viewed_receipts')).rows[0].n,0);
  const replacement=await share(scope,true,null);assert.notEqual(replacement.grantId,grant.grantId);
  await assert.rejects(service.acknowledgeSharedViewed(identity(),request),{code:'CHAT_VIEWED_STALE'});
- assert.equal(emissions,0);
+ assert.equal(emissions,2,"only the original keyed texts emitted events");
 });
 test('shared Viewed rejects foreign, old, edited, attached and null-date text and never survives peer rejoin',async()=>{
  process.env.CHAT_DIRECT_VIEWED_PREVIEW='true';
  const scope=await sharingScope();
  const g=await share(scope,true,null), now=new Date(Date.now()+10000).toISOString();
- const m=await insert(21,bob,'direct',company,now),attached=await insert(22,bob,'direct',company,now),nullDate=await insert(23,bob,'direct',company,null);
+ const m=await keyedViewedMessage(21),attached=await insert(22,bob,'direct',company,now),nullDate=await insert(23,bob,'direct',company,null);
  const self=await insert(24,alice,'direct',company,now);
  await db.query('UPDATE chat_messages SET attachment_id=$1 WHERE id=$2',[uid(910),attached.id]);
  for(const invalidRow of [attached,nullDate,self,{...m,id:uid(777)},{...m,view_version:uid(888)}]){
@@ -253,4 +259,40 @@ test('shared Viewed consent and acknowledgement parsers reject implicit consent,
  for(const value of [{...request,grantId:null},{...request,grantId:uid(93),viewedAt:new Date().toISOString()},
   {...request,grantId:uid(93),messages:[...request.messages,...request.messages]},
  ])assert.throws(()=>service.parseSharedViewedWrite('direct',value),{code:'CHAT_VIEW_INVALID'});
+});
+
+test('HTTP shared Viewed cannot reveal repaired old keyed dates, legacy imports or private views',async()=>{
+ const scope=sharingFields(await sharingScope());
+ const consent='/room/direct/viewed-consent', receipt='/room/direct/viewed-receipts';
+ const selfQuery=new URLSearchParams(scope).toString();
+ assert.equal((await request(consent+'?'+selfQuery)).status,404);
+ assert.equal((await request(receipt,{...scope,grantId:uid(999),messages:[]})).status,404);
+ const oldKeyed=await keyedViewedMessage(41);
+ await post(await input([oldKeyed]));
+ process.env.CHAT_DIRECT_VIEWED_PREVIEW='true';
+ const before=await request(consent+'?'+selfQuery);
+ assert.equal(before.status,200);assert.equal(before.cache,'private, no-store');assert.equal(before.data.grantId,null);
+ const wrongActor=await request(consent+'?'+selfQuery,undefined,token(bob));assert.equal(wrongActor.status,403);
+ const optIn=await request(consent,{...scope,enabled:true,expectedGrantId:null});
+ assert.equal(optIn.status,200);const grant=optIn.data.grantId;
+ await db.query("UPDATE chat_messages SET created_at=clock_timestamp()+interval '1 second' WHERE id=$1",[oldKeyed.id]);
+ const legacy=await insert(42,bob,'direct',company,new Date(Date.now()+10000).toISOString());
+ const fresh=await keyedViewedMessage(43);
+ const write=async rows=>request(receipt,{...await input(rows),grantId:grant});
+ for(const bad of [oldKeyed,legacy]) {
+  const rejected=await write([fresh,bad]);assert.equal(rejected.status,409);assert.equal(rejected.data.code,'CHAT_VIEWED_STALE');
+ }
+ const lookup=async rows=>{
+  const fields=sharingFields(await sharingScope(bob));
+  const query=new URLSearchParams({...fields,messages:rows.map(m=>m.id+':'+m.view_version).join(',')});
+  return request(receipt+'?'+query,undefined,token(bob));
+ };
+ assert.deepEqual((await lookup([oldKeyed,legacy,fresh])).data.viewedIds,[]);
+ const ack=await write([fresh]);assert.equal(ack.status,200);assert.equal(ack.cache,'private, no-store');
+ const positive=await lookup([oldKeyed,legacy,fresh]);assert.equal(positive.status,200);
+ assert.deepEqual(Object.keys(positive.data),['success','scope','viewedIds']);assert.deepEqual(positive.data.viewedIds,[fresh.id]);
+ assert.equal((await request(consent,{...scope,enabled:false,expectedGrantId:grant})).status,200);
+ assert.deepEqual((await lookup([fresh])).data.viewedIds,[]);
+ assert.equal(await countRows(),1,'private evidence unchanged');
+ assert.equal(emissions,2,'only the two original keyed sends emitted events');
 });

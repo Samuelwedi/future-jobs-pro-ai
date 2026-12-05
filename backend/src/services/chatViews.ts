@@ -261,11 +261,17 @@ export async function acknowledgeSharedViewed(identity:ViewIdentity,input:Shared
       WHERE recipient_membership_id=$1::uuid AND sender_membership_id=$2::uuid AND grant_id=$3::uuid FOR SHARE`,
     [input.membershipInstanceId,peer.membershipId,input.grantId]);
     if(grant.rowCount!==1) return viewedStale();
+    // Date-only repairs do not rotate the public view version. Require the
+    // original, transactionally recorded keyed Save as well as the row date.
     const requested=[...input.messages].sort((a,b)=>a.id.localeCompare(b.id));
     const messages=(await client.query(`SELECT m.id,m.view_version FROM chat_messages m
       JOIN chat_direct_viewed_grants g ON g.grant_id=$5::uuid AND g.recipient_membership_id=$6::uuid
       WHERE m.room_id=$1 AND m.company_id=$2::uuid AND m.sender_id=$3::uuid AND m.id=ANY($4::uuid[])
         AND m.attachment_id IS NULL AND btrim(m.message)<>'' AND m.created_at>g.enabled_at
+        AND EXISTS(SELECT 1 FROM chat_text_requests origin
+          WHERE origin.original_message_id=m.id AND origin.room_id=m.room_id
+            AND origin.company_id=m.company_id AND origin.actor_id=m.sender_id
+            AND origin.created_at>g.enabled_at)
       ORDER BY m.id FOR SHARE OF m`,[input.roomId,input.expectedCompanyId,peer.userId,requested.map(m=>m.id),input.grantId,input.membershipInstanceId])).rows;
     if(messages.length!==requested.length||messages.some((m,i)=>m.id!==requested[i].id||m.view_version!==requested[i].viewVersion)) return viewedStale();
     await client.query(`INSERT INTO chat_direct_viewed_receipts
@@ -289,6 +295,10 @@ export async function readSharedViewed(identity:ViewIdentity,input:ViewRequest) 
         AND r.message_id=m.id AND r.viewed_version=m.view_version
       WHERE m.room_id=$1 AND m.company_id=$2::uuid AND m.sender_id=$3::uuid
         AND m.attachment_id IS NULL AND btrim(m.message)<>'' AND m.created_at>g.enabled_at
+        AND EXISTS(SELECT 1 FROM chat_text_requests origin
+          WHERE origin.original_message_id=m.id AND origin.room_id=m.room_id
+            AND origin.company_id=m.company_id AND origin.actor_id=m.sender_id
+            AND origin.created_at>g.enabled_at)
       ORDER BY m.id FOR SHARE OF g,m`,[input.roomId,input.expectedCompanyId,identity.userId,input.membershipInstanceId,peer.membershipId,input.messages.map(m=>m.id),input.messages.map(m=>m.viewVersion)]);
     return {success:true as const,scope:deliveryContext(input),viewedIds:rows.map(r=>r.id)};
   },false,true);
