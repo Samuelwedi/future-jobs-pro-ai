@@ -105,7 +105,7 @@ export async function processTranscriptOnly(
 
 // Project recordings need not match the app UI language. Omit the spoken
 // language hint and keep the returned transcript in the provider's script.
-// Lucy command transcription remains a separate call with its existing contract.
+// Lucy keeps its English command hint in a separate call.
 async function transcribeProjectAudio(audioPath: string): Promise<string> {
   if (!openai) throw new Error('OpenAI transcription is not configured');
   const response = await openai.audio.transcriptions.create({
@@ -128,9 +128,12 @@ export async function transcribeAudio(audioPath: string): Promise<string> {
       file: fs.createReadStream(audioPath),
       model: process.env.OPENAI_TRANSCRIPTION_MODEL?.trim() || 'gpt-4o-mini-transcribe',
       language: 'en',
-      response_format: 'text'
+      response_format: 'json',
     });
-    return requireVoiceTranscript(response);
+    if (!response || typeof response.text !== 'string') {
+      throw new Error('Lucy transcription returned an unexpected response');
+    }
+    return requireVoiceTranscript(response.text);
   } catch (error) {
     console.error('Voice transcription provider failed');
     throw error;

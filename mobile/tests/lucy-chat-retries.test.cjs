@@ -194,3 +194,18 @@ test('identity reset runs before a Home wake timer captures its lifecycle genera
   const wake = screen.slice(screen.indexOf('// Auto-record from Home screen'), screen.indexOf('// History must not overwrite'));
   assert.match(wake, /current\(epoch\) \|\| controller\.snapshot\(\)\.pending/);
 });
+
+test('typed and transcribed versions of a command keep distinct channels and exact text', async () => {
+  if (!native) return;
+  const command='Start my shift.';
+  for (const fromVoice of [false,true]) {
+    const f=handlers();
+    f.queue.push(async ({payload})=>({status:200,data:receipt(payload.requestId,'completed',{text:'Synthetic reply'})}));
+    await f.sendMessage('  '+command+'  ',fromVoice);
+    assert.equal(f.calls.length,1);
+    assert.equal(f.calls[0].url,'/lucy-v2');
+    assert.equal(f.calls[0].payload.message,command);
+    assert.equal(f.calls[0].payload.channel,fromVoice?'voice':'text');
+    assert.equal(f.state.messages[0].text,command);
+  }
+});

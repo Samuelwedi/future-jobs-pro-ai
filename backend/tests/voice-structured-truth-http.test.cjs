@@ -9,6 +9,7 @@ process.env.JWT_SECRET='local-synthetic-only';
 Object.assign(process.env,{CLOUDINARY_CLOUD_NAME:'local',CLOUDINARY_API_KEY:'local',CLOUDINARY_API_SECRET:'local'});
 const empty={actions:[],parts:[],measurements:[],issues:[],nextSteps:[],people:[]};
 const writes=[], events=[], extractionCalls=[], speechCalls=[];
+delete process.env.OPENAI_TRANSCRIPTION_MODEL;
 let spoken, mode, server, url;
 const pool={query:async(sql,params)=>{
   if (/FROM users/.test(sql)) return {rowCount:1,rows:[{id:'actor',company_id:'tenant'}]};
@@ -22,8 +23,12 @@ Module._load=function(spec,...rest){
   if(spec.endsWith('/adaptiveAIService') || spec==='./adaptiveAIService')return {recordUserEvent:async data=>events.push(data)};
   if(spec==='openai')return class Provider {
     audio={transcriptions:{create:async input=>{
-      speechCalls.push([input.language,input.response_format]);
+      speechCalls.push([input.language,input.response_format,input.model]);
       for await(const chunk of input.file) assert.ok(chunk.length);
+      if(input.response_format!=='json') throw Error('fixture provider only accepts JSON');
+      if(mode==='malformed-speech') return {content:'must not be used'};
+      if(mode==='numeric-speech') return {text:42};
+      if(mode==='provider-error') throw Error('private test provider detail');
       return {text:spoken};
     }}};
     chat={completions:{create:async input=>{
@@ -65,7 +70,7 @@ async function run(lane,text,state){
     metadata=JSON.parse(row[8]);
     assert.deepEqual(JSON.parse(row[9]),metadata.structured);
     assert.equal(row[5],text);
-    assert.deepEqual(speechCalls.at(-1),[undefined,'json']);
+    assert.deepEqual(speechCalls.at(-1),[undefined,'json','gpt-4o-mini-transcribe']);
   }else{
     response=await fetch(url+(state==='none'?'/unavailable':'/configured')+'/process-transcript',{method:'POST',
       headers:{...auth,'Content-Type':'application/json'},body:JSON.stringify({projectId:'project',transcript:text})});
@@ -104,4 +109,38 @@ test('transcript without a provider stays reviewable, with no synthetic complete
   const seen=extractionCalls.length;
   assert.deepEqual(await run('transcript','The valve was not replaced.','none'),{extractionStatus:'unavailable',...empty});
   assert.equal(extractionCalls.length,seen);
+});
+
+async function lucyMicrophone(text,modeNow,upload=true,auth=true) {
+  mode=modeNow;spoken=text;
+  const body=new FormData();
+  if(upload) body.set('audio',new Blob(['synthetic'],{type:'audio/mp4'}),'voice.m4a');
+  return fetch(url+'/configured/assistant-transcribe',{method:'POST',body,
+    headers:auth?{Authorization:'Bearer '+jwt.sign({id:'actor'},process.env.JWT_SECRET)}:{}});
+}
+test('Lucy microphone consumes JSON text with the same English hint and never creates project evidence',async()=>{
+ const before=[writes.length,events.length,extractionCalls.length];
+ const reply=await lucyMicrophone('  Start my shift.  ','valid');
+ assert.equal(reply.status,200);assert.deepEqual(await reply.json(),{success:true,transcript:'Start my shift.'});
+ assert.deepEqual(speechCalls.at(-1),['en','json','gpt-4o-mini-transcribe']);
+ assert.deepEqual([writes.length,events.length,extractionCalls.length],before);
+});
+test('Lucy rejects malformed, empty and failed speech responses without returning provider detail',async()=>{
+ const before=[writes.length,events.length,extractionCalls.length];
+ for(const [input,state] of [['some text','malformed-speech'],['some text','numeric-speech'],['  ','valid'],['some text','provider-error']]) {
+  const reply=await lucyMicrophone(input,state);
+  assert.equal(reply.status,500);assert.deepEqual(await reply.json(),{success:false,message:'Could not transcribe speech'});
+ }
+ const providerCalls=speechCalls.length;
+ assert.equal((await lucyMicrophone('text','valid',false)).status,400);
+ assert.equal((await lucyMicrophone('text','valid',true,false)).status,401);
+ assert.equal(speechCalls.length,providerCalls);
+ assert.deepEqual([writes.length,events.length,extractionCalls.length],before);
+});
+test('Lucy honors an explicit transcription model without changing JSON or sharing the Project language path',async()=>{
+ process.env.OPENAI_TRANSCRIPTION_MODEL=' whisper-1 ';
+ try {
+  const reply=await lucyMicrophone('Start my shift.','valid');
+  assert.equal(reply.status,200);assert.deepEqual(speechCalls.at(-1),['en','json','whisper-1']);
+ } finally {delete process.env.OPENAI_TRANSCRIPTION_MODEL;}
 });
