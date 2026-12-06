@@ -21,7 +21,7 @@ export default function About() {
           </Typography>
 
           <Typography variant="body1" sx={{ color: '#AAA', lineHeight: 1.8, mb: 4 }}>
-            Our AI‑powered photo compliance, GPS breadcrumb trails, and one‑click dispute evidence reports make it impossible for clients to question your invoices.
+            Photo records, GPS trails, and evidence reports help teams document work and respond to invoice questions.
             Add in drag‑and‑drop scheduling, real‑time team chat, and voice‑to‑text notes, and you have the most complete workforce management platform on the market.
           </Typography>
 
