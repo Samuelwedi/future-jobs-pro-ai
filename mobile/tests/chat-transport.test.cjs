@@ -1,10 +1,12 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),ts=require('typescript');
 const owner={id:'owner',companyId:'company',role:'employee'};
 function deferred(){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};}
-function setup(){let requestInterceptor,responseFailure,read=async key=>key==='userData'?JSON.stringify(owner):'token',online=async()=>true,response=async()=>({data:{success:true,message:{id:'msg'}}}),beforeSend=async()=>{},remove=async()=>{};const sent=[],queued=[];
+function setup(storedOwner=owner){let nativeFetch=async()=>{throw Error('Unexpected native consent fetch');};let requestInterceptor,responseFailure,read=async key=>key==='userData'?JSON.stringify(storedOwner):'token',online=async()=>true,response=async()=>({data:{success:true,message:{id:'msg'}}}),beforeSend=async()=>{},remove=async()=>{};const sent=[],queued=[];
  const client={interceptors:{request:{use:fn=>requestInterceptor=fn},response:{use:(_ok,fail)=>responseFailure=fail}}};
  for(const verb of ['get','post','put'])client[verb]=async(url,...args)=>{const [data,config]=verb!=='get'?args:[undefined,args[0]];await beforeSend();const request={...config,headers:{...config?.headers}};await requestInterceptor(request);sent.push({url,data,config:request});try{return await response();}catch(e){e.config=request;return responseFailure(e);}};
  const context={exports:{},__DEV__:false,process:{env:{}},console:{warn:()=>{},error:()=>{}},FormData:class {parts=[];append(...part){this.parts.push(part);}},require:name=>{
+ if(name==='expo/fetch')return {fetch:(...args)=>nativeFetch(...args)};
+ if(name==='../utils/chatViewedConsentRequest')return require('./helpers/load-viewed-consent.cjs').request;
  if(name==='axios')return {default:{create:()=>client}};
  if(name==='expo-secure-store')return {getItemAsync:(...args)=>read(...args),deleteItemAsync:()=>remove(),setItemAsync:async()=>{}};
  if(name==='react-native')return {Platform:{OS:'ios'}};
@@ -12,7 +14,7 @@ function setup(){let requestInterceptor,responseFailure,read=async key=>key==='u
  if(name==='../utils/uploadMetadata')return {uploadMetadata:(_uri,_field,asset)=>({name:asset?.name||'file.pdf',type:'application/pdf'})};
  if(name==='expo-file-system/legacy')return {};throw Error(name);}};
  vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(process.env.CHAT_SOURCE_ROOT || path.join(__dirname,'..'),'src/services/api.ts'),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,context);
- const api=context.exports.api;api.token='token';return {api,sent,queued,get responseFailure(){return responseFailure;},set response(fn){response=fn;},set beforeSend(fn){beforeSend=fn;},set read(fn){read=fn;},set online(fn){online=fn;},set remove(fn){remove=fn;}};
+ const api=context.exports.api;api.token='token';return {api,sent,queued,set nativeFetch(fn){nativeFetch=fn;},get responseFailure(){return responseFailure;},set response(fn){response=fn;},set beforeSend(fn){beforeSend=fn;},set read(fn){read=fn;},set online(fn){online=fn;},set remove(fn){remove=fn;}};
 }
 test('chat transport binds every read/text/upload to room, owner, token and auth revision; it never queues',async()=>{const f=setup(),session=await f.api.openChatSession('room/x',owner,()=>true);await session.readMessages();await session.readRoom();await session.sendMessage('hello');await session.upload('attachments',{uri:'file:///a.pdf',name:'a.pdf'});await session.upload('photo',{uri:'file:///a.jpg',name:'a.jpg'});assert.deepEqual(f.sent.map(x=>x.url),['/chat/messages/room%2Fx','/chat/room/room%2Fx/details','/chat/message','/chat/room/room%2Fx/attachments','/chat/room/room%2Fx/photo']);for(const request of f.sent){assert.equal(request.config.expectedAuthToken,'token');assert.equal(request.config.expectedAuthRevision,0);assert.equal(request.config.fenceUnauthorizedToCurrent,true);assert.equal(request.config.headers.Authorization,'Bearer token');}assert.equal(f.queued.length,0);});
 test('offline text and uploads never dispatch or queue; drafts stay caller-owned',async()=>{const f=setup(),session=await f.api.openChatSession('room',owner,()=>true);f.online=async()=>false;for(const run of [()=>session.sendMessage('draft'),()=>session.upload('attachments',{uri:'a',name:'a'})])await assert.rejects(run(),{code:'CHAT_NOT_SENT'});assert.equal(f.sent.length,0);assert.equal(f.queued.length,0);});
@@ -313,4 +315,23 @@ test('delivery read/write use the isolated quiet scope and reject offline or sta
  const support=await f.api.openChatSession('support-ticket-example',owner,()=>true);
  assert.throws(()=>support.directTextDelivery({...scope,roomId:'support-ticket-example'},pairs,false,()=>true));
  assert.equal(f.sent.length,2);assert.equal(f.queued.length,0);
+});
+
+test('consent uses named Expo fetch with exact session and SecureStore dispatch fences',async()=>{
+ const id=n=>'00000000-0000-4000-a000-'+String(n).padStart(12,'0');
+ const actor={id:id(1),companyId:id(2),role:'employee'}, f=setup(actor), requests=[];
+ f.nativeFetch=async(url,init)=>{requests.push({url,init});return {url,ok:true,status:200,redirected:false,
+   headers:{get:()=> 'application/json'},json:async()=>({success:true})};};
+ let foreground=true;
+ const session=await f.api.openChatSession('direct',actor,()=>true);
+ const scope={actorId:actor.id,companyId:actor.companyId,roomId:'direct',membershipInstanceId:id(3)};
+ await session.directViewedConsent(scope,null,()=>foreground);
+ assert.equal(requests[0].init.headers.Authorization,'Bearer token');
+ assert.equal(requests[0].init.redirect,'error');
+ assert.equal(f.sent.length,0);assert.equal(f.queued.length,0);
+ const stored=deferred();f.read=()=>stored.promise;
+ const mutation=session.directViewedConsent(scope,{enabled:true,expectedGrantId:null},()=>foreground);
+ foreground=false; f.api.token='replacement'; f.api.authRevision++;stored.resolve(JSON.stringify(actor));
+ await assert.rejects(mutation);
+ assert.equal(requests.length,1);assert.equal(f.queued.length,0);
 });

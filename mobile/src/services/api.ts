@@ -487,7 +487,7 @@ class ApiService {
       assertVisible();
       return response.data;
     };
-    return { token: token!, isCurrent, assertCurrent, read, write, privateRead, acknowledgeViews };
+    return { token: token!, isCurrent, assertCurrent, read, write, privateRead, acknowledgeViews, beforeDispatch };
   }
 
   // Auth refresh is a session-owned read. A late old-account 401 must not
@@ -578,7 +578,7 @@ class ApiService {
 
   async openChatSession(roomId: string, owner: { id: string; companyId: string; role: string }, current: () => boolean) {
     if (!roomId) throw evidenceError('CHAT_NOT_SENT', 'A conversation is required.');
-    const { token, isCurrent, assertCurrent, read, write, acknowledgeViews } = await this.openChatTransport(owner, current);
+    const { token, isCurrent, assertCurrent, read, write, acknowledgeViews, beforeDispatch } = await this.openChatTransport(owner, current);
     return {
       token, isCurrent,
       readMessages: (page?: { limit?: number; before?: string; views?: boolean }, requestCurrent?: () => boolean) => {
@@ -610,6 +610,13 @@ class ApiService {
           expectedActorId: context.actorId, expectedCompanyId: context.companyId,
           membershipInstanceId: context.membershipInstanceId, messages: messages.map(row => ({ ...row })),
         }, visible);
+      },
+      directViewedConsent: (scope: ViewContext, change: {enabled: boolean; expectedGrantId: string | null} | null, guard: () => boolean) => {
+        // Load the native transport only for the explicitly opened preview.
+        const { fetch } = require('expo/fetch') as typeof import('expo/fetch');
+        const { requestMobileViewedConsent } = require('../utils/chatViewedConsentRequest') as typeof import('../utils/chatViewedConsentRequest');
+        return requestMobileViewedConsent({ apiBase: API_URL, token, scope, owner, roomId, change,
+          current: () => isCurrent() && guard(), beforeDispatch, fetch });
       },
       directTextDelivery: (context: ViewContext, messages: readonly ViewedMessage[], writeReceipt: boolean, guard: () => boolean) => {
         if (context.actorId !== owner.id || context.companyId !== owner.companyId || context.roomId !== roomId

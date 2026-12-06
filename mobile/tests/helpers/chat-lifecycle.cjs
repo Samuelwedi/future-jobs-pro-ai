@@ -8,6 +8,7 @@ const ts = require('typescript');
 // CHAT_SOURCE_ROOT also runs the exact regression against the untouched base.
 const root = process.env.CHAT_SOURCE_ROOT || path.join(__dirname, '../..');
 const { createChatHistory } = require('./load-chat-history.cjs');
+const { controller, views: viewContext } = require('./load-viewed-consent.cjs');
 const source = fs.readFileSync(path.join(root, 'src/screens/ChatScreen.tsx'), 'utf8');
 const ast = ts.createSourceFile('ChatScreen.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let effect;
@@ -32,14 +33,17 @@ const settle = () => new Promise(setImmediate);
 const message = (id, extra = {}) => ({ id, room_id: 'room', company_id: 'company', sender_id: 'owner',
   created_at: '2026-11-11T12:00:00Z', message: id, ...extra });
 function fixture() {
-  const open = deferred(), room = deferred(), roomReads = [], reads = [], joins = [], events = [], listeners = new Map();
+  const open = deferred(), room = deferred(), roomReads = [], reads = [], joins = [], consentRequests = [], events = [], listeners = new Map();
   let inFlight = 0, maxInFlight = 0, disconnects = 0, sockets = 0;
   const c = { denied: { current: false }, roomScopeRevision: { current: 0 }, views: { history: () => false, failed: () => {} }, roomId: 'room', user: { id: 'owner', companyId: 'company', role: 'employee' },
     mounted: { current: true }, sessionRef: { current: null }, socketRef: { current: null },
     flatListRef: { current: { scrollToEnd: () => events.push(['scroll']) } },
     historyRef: { current: null }, nearBottom: { current: true }, scrollAfterLayout: { current: false }, createChatHistory,
     senderPresentation: { accept() {} }, senderPresentationScope: () => null,
-    deliveryRef:{current:null}, visibleDeliveryIds:{current:[]}, deliveryMessages:{current:new Map()}, setDeliverySnapshot(){}, readViewContext:()=>null,
+    deliveryRef:{current:null}, visibleDeliveryIds:{current:[]}, deliveryMessages:{current:new Map()}, setDeliverySnapshot(){}, readViewContext: viewContext.readViewContext,
+    createMobileViewedConsent: controller.createMobileViewedConsent,
+    consentRef:{current:null}, consentAccess:null, consentPanel:null,
+    setConsentAccess(value){c.consentAccess=value;}, setConsentPanel(value){c.consentPanel=value;},
     createMobileDirectTextDelivery:()=>({accept(){},pause(){},dispose(){}}),
     rosterRef:{current:null}, setRosterAccess(){}, setRosterSnapshot(){},
     createGroupRoster:()=>({accept(){},close(){},dispose(){}}),
@@ -66,6 +70,9 @@ function fixture() {
     return {remove:()=>{appStateListener=undefined;}};
   }};
   const session = { token: 'scoped-token', isCurrent: () => c.isCurrent() && c.sessionCurrent,
+    directViewedConsent: (scope, change, current) => {
+      const pending=deferred(); consentRequests.push({...pending,scope,change,current});return pending.promise;
+    },
     readRoom: current => { const next=roomReads.length ? deferred() : room; next.current=current; roomReads.push(next); return next.promise; },
     readMessages: (options, current) => {
       const read = deferred(); read.options = options; read.current = current; reads.push(read); inFlight++; maxInFlight = Math.max(maxInFlight, inFlight);
@@ -79,7 +86,7 @@ function fixture() {
   }
   const cleanup = evaluate(`result = ${effect.getText(ast)}`, c)();
   const fire = (name, ...args) => { assert.ok(listeners.has(name), `missing ${name}`); listeners.get(name)(...args); };
-  return { c, reads, joins, events, listeners, socket, session, open, room, roomReads, cleanup, fire,
+  return { c, reads, joins, consentRequests, events, listeners, socket, session, open, room, roomReads, cleanup, fire,
     foreground(state) { c.AppState.currentState=state; appStateListener?.(state); },
     get maxInFlight() { return maxInFlight; }, get disconnects() { return disconnects; }, get sockets() { return sockets; },
     async start() { open.resolve(session); await settle(); },

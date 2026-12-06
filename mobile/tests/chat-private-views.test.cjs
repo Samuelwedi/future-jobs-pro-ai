@@ -156,6 +156,7 @@ test('native exact POST/query payloads agree with production backend parsers, wi
   const source = fs.readFileSync(path.join(backendRoot, 'src/services/chatViews.ts'), 'utf8');
   const context = { exports: {}, Buffer, process: { env: {} }, require: name => {
     if (name === '../config/database') return { pool: {} };
+    if (name === 'node:crypto') return require('node:crypto');
     if (name === './complimentaryAccess') return { hasComplimentaryAccess: () => false };
     throw Error(name);
   } };

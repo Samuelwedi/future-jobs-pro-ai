@@ -17,6 +17,7 @@ import { useChatSenderPresentation } from '../hooks/useChatSenderPresentation';
 import { senderPresentationScope } from '../utils/chatSenderPresentation';
 import { createGroupRoster, type RosterState } from '../utils/chatGroupRoster';
 import { createMobileDirectTextDelivery, mobileVisibleDeliveryPairs } from '../utils/chatDirectTextDelivery';
+import { createMobileViewedConsent, type ConsentState } from '../utils/chatViewedConsent';
 import { readViewContext } from '../utils/chatViews';
 import { useChatViews } from '../hooks/useChatViews';
 import { MaterialIcons } from '@expo/vector-icons';
@@ -173,11 +174,17 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
   const [rosterSnapshot, setRosterSnapshot] = useState<{ session: ChatSession; value: RosterState } | null>(null);
   const showRoster = AppState.currentState === 'active' && rosterAccess?.isCurrent() && rosterAccess === sessionRef.current;
   const roster = showRoster && rosterSnapshot?.session === rosterAccess ? rosterSnapshot.value : null;
+  const consentRef = useRef<ReturnType<typeof createMobileViewedConsent> | null>(null);
+  const [consentAccess, setConsentAccess] = useState<ChatSession | null>(null);
+  const [consentPanel, setConsentPanel] = useState<{ session: ChatSession; state: ConsentState } | null>(null);
+  const canShowConsent = room?.is_group === false && AppState.currentState === 'active'
+    && consentAccess === sessionRef.current && consentAccess?.isCurrent();
+  const viewedConsent = canShowConsent && consentPanel && consentPanel.session === consentAccess ? consentPanel.state : null;
   const senderPresentation = useChatSenderPresentation(messages, user.id, isCurrent, () => sessionRef.current);
   const views = useChatViews({ owner: user, roomId, current: () => isCurrent() && !denied.current,
     session: () => sessionRef.current, rows: messages,
     denied: () => {
-      denied.current = true; deliveryRef.current?.pause(); rosterRef.current?.accept(null); senderPresentation.accept(null); setMessages([]); setRoom(null); setOutbox({ records: [], problems: [] });
+      denied.current = true; consentRef.current?.accept(null, false); deliveryRef.current?.pause(); rosterRef.current?.accept(null); senderPresentation.accept(null); setMessages([]); setRoom(null); setOutbox({ records: [], problems: [] });
       setReady(false); historyRef.current?.dispose(); socketRef.current?.disconnect();
       setError(t('Conversation access is no longer available. Return to conversations to check access.'));
     },
@@ -263,6 +270,11 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
         }, rows => setDeliverySnapshot(rows ? {session,rows} : null), pollDelivery,
           () => mobileVisibleDeliveryPairs(deliveryMessages.current, visibleDeliveryIds.current, user.id)) : null;
         deliveryRef.current = directDelivery;
+        const scopedConsent = ordinary ? createMobileViewedConsent({
+          isCurrent: foregroundDelivery, directViewedConsent: session.directViewedConsent,
+        }, state => setConsentPanel(state ? {session,state} : null), available => setConsentAccess(available ? session : null)) : null;
+        consentRef.current = scopedConsent;
+        const invalidateConsent = () => scopedConsent?.accept(null, false);
         const pauseDelivery = () => { deliveryEpoch++; deliveryNeedsHistory=false; directDelivery?.pause(); };
         const deliveryReads = new WeakMap<object, number>();
 
@@ -300,11 +312,14 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
           } else {
             pauseDelivery();
             groupRoster?.close();
+            invalidateConsent();
           }
         });
         disposeRoomRefresh = () => {
           appState.remove(); groupRoster?.dispose(); directDelivery?.dispose();
           pollDelivery(false);
+          scopedConsent?.dispose();
+          if (consentRef.current === scopedConsent) consentRef.current = null;
           if (deliveryRef.current === directDelivery) deliveryRef.current = null;
           if (rosterRef.current === groupRoster) rosterRef.current = null;
         };
@@ -312,7 +327,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
           read: async (page, requestCurrent) => {
             const epoch = foregroundDelivery() ? deliveryEpoch : null;
             const result = await session.readMessages({ ...page, views: ordinary }, requestCurrent);
-            if (directDelivery && epoch !== null && result && typeof result === 'object') deliveryReads.set(result, epoch);
+            if (ordinary && epoch !== null && result && typeof result === 'object') deliveryReads.set(result, epoch);
             return result;
           },
           accepted: data => {
@@ -323,6 +338,9 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
             const fromCurrentVisit = data && foregroundDelivery() && deliveryReads.get(data) === deliveryEpoch;
             const deliveryScope = fromCurrentVisit && data.success === true && data.directTextDeliveryAvailable === true
               ? readViewContext(data.viewContext, user, roomId) : null;
+            const consentScope = !changed && fromCurrentVisit && data.success === true && data.directTextViewedSettingsAvailable === true
+              ? readViewContext(data.viewContext, user, roomId) : null;
+            scopedConsent?.accept(consentScope, Boolean(consentScope) && data?.directTextViewedAvailable === true);
             if (changed) {
               visibleDeliveryIds.current = [];
               pauseDelivery();
@@ -339,7 +357,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
           merge: rows => setMessages(previous => mergeMessages(rows, previous, ordinary)),
           publish: setHistory,
           failed: cause => {
-            if (directDelivery && socketCurrent()) pauseDelivery();
+            if (socketCurrent()) { invalidateConsent(); if (directDelivery) pauseDelivery(); }
             views.failed(cause);
             if (socketCurrent()) setError(previous => previous || t("Conversation could not be loaded"));
           },
@@ -371,12 +389,13 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
         };
         const onDisconnect = () => {
           invalidateConnection();
-          if (socketCurrent()) pauseDelivery();
+          if (socketCurrent()) { invalidateConsent(); pauseDelivery(); }
           if (socketCurrent()) setConnected(false);
         };
         const onConnectError = () => {
           invalidateConnection();
           if (socketCurrent()) {
+            invalidateConsent();
             pauseDelivery();
             setConnected(false);
             setError(previous => previous || t("Message connection failed"));
@@ -661,6 +680,31 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
           <TouchableOpacity accessibilityRole="button" style={styles.appearanceButton} onPress={() => rosterRef.current?.read()}>
             <Text style={styles.historyText}>{t('Refresh members')}</Text>
           </TouchableOpacity>
+        </>}
+      </View>}
+      {canShowConsent && <View style={styles.appearancePanel}>
+        <TouchableOpacity accessibilityRole="button" accessibilityState={{expanded:!!viewedConsent}} style={styles.appearanceButton}
+          onPress={() => viewedConsent ? consentRef.current?.close() : consentRef.current?.open()}>
+          <Text style={styles.historyText}>{t('Read receipts for this chat')}</Text>
+        </TouchableOpacity>
+        {viewedConsent && <>
+          <Text style={styles.status}>{t('Sharing is optional. Turning it off removes the read receipts you shared in this chat.')}</Text>
+          {(viewedConsent.kind === 'loading' || viewedConsent.kind === 'saving') &&
+            <ActivityIndicator accessibilityLabel={t('Checking read receipts')} color="#67E8F9" />}
+          {viewedConsent.kind === 'unavailable' && <>
+            <Text accessibilityLiveRegion="polite" style={styles.status}>{t('Read-receipt setting was not confirmed.')}</Text>
+            <TouchableOpacity accessibilityRole="button" style={styles.appearanceButton} onPress={() => consentRef.current?.refresh()}>
+              <Text style={styles.historyText}>{t('Check read-receipt setting')}</Text>
+            </TouchableOpacity>
+          </>}
+          {viewedConsent.kind === 'ready' && <>
+            {viewedConsent.paused && <Text style={styles.status}>{t('Sharing is paused.')}</Text>}
+            <TouchableOpacity accessibilityRole="switch" accessibilityState={{checked:viewedConsent.enabled, disabled:viewedConsent.paused && !viewedConsent.enabled}}
+              disabled={viewedConsent.paused && !viewedConsent.enabled} style={styles.appearanceButton}
+              onPress={() => consentRef.current?.change(!viewedConsent.enabled)}>
+              <Text style={styles.historyText}>{t('Share read receipts')}</Text>
+            </TouchableOpacity>
+          </>}
         </>}
       </View>}
       {ready && <View style={styles.appearancePanel}>
