@@ -8,7 +8,7 @@ const ts = require('typescript');
 // CHAT_SOURCE_ROOT also runs the exact regression against the untouched base.
 const root = process.env.CHAT_SOURCE_ROOT || path.join(__dirname, '../..');
 const { createChatHistory } = require('./load-chat-history.cjs');
-const { controller, views: viewContext } = require('./load-viewed-consent.cjs');
+const { controller, sender, views: viewContext } = require('./load-viewed-consent.cjs');
 const source = fs.readFileSync(path.join(root, 'src/screens/ChatScreen.tsx'), 'utf8');
 const ast = ts.createSourceFile('ChatScreen.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let effect;
@@ -42,6 +42,9 @@ function fixture() {
     senderPresentation: { accept() {} }, senderPresentationScope: () => null,
     deliveryRef:{current:null}, visibleDeliveryIds:{current:[]}, deliveryMessages:{current:new Map()}, setDeliverySnapshot(){}, readViewContext: viewContext.readViewContext,
     createMobileViewedConsent: controller.createMobileViewedConsent,
+    createMobileViewedSender: sender.createMobileViewedSender,
+    viewedSenderRef:{current:null}, setViewedSenderSnapshot(){}, mobileVisibleDeliveryPairs:()=>[],
+    setInterval:()=>1, clearInterval(){},
     consentRef:{current:null}, consentAccess:null, consentPanel:null,
     setConsentAccess(value){c.consentAccess=value;}, setConsentPanel(value){c.consentPanel=value;},
     createMobileDirectTextDelivery:()=>({accept(){},pause(){},dispose(){}}),
@@ -70,6 +73,7 @@ function fixture() {
     return {remove:()=>{appStateListener=undefined;}};
   }};
   const session = { token: 'scoped-token', isCurrent: () => c.isCurrent() && c.sessionCurrent,
+    readSharedViewed:async()=>{throw Error('Unexpected sender lookup');},
     directViewedConsent: (scope, change, current) => {
       const pending=deferred(); consentRequests.push({...pending,scope,change,current});return pending.promise;
     },

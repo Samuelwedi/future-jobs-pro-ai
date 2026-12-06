@@ -611,6 +611,12 @@ class ApiService {
           membershipInstanceId: context.membershipInstanceId, messages: messages.map(row => ({ ...row })),
         }, visible);
       },
+      readSharedViewed: (scope: ViewContext, rows: readonly ViewedMessage[], guard: () => boolean) => {
+        const { fetch } = require('expo/fetch') as typeof import('expo/fetch');
+        const { requestMobileViewedSender } = require('../utils/chatViewedConsentRequest') as typeof import('../utils/chatViewedConsentRequest');
+        return requestMobileViewedSender({apiBase:API_URL, token, scope, owner, roomId, rows,
+          current:() => isCurrent() && guard(), beforeDispatch, fetch});
+      },
       directViewedConsent: (scope: ViewContext, change: {enabled: boolean; expectedGrantId: string | null} | null, guard: () => boolean) => {
         // Load the native transport only for the explicitly opened preview.
         const { fetch } = require('expo/fetch') as typeof import('expo/fetch');

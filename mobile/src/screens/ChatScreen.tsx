@@ -17,6 +17,7 @@ import { useChatSenderPresentation } from '../hooks/useChatSenderPresentation';
 import { senderPresentationScope } from '../utils/chatSenderPresentation';
 import { createGroupRoster, type RosterState } from '../utils/chatGroupRoster';
 import { createMobileDirectTextDelivery, mobileVisibleDeliveryPairs } from '../utils/chatDirectTextDelivery';
+import { createMobileViewedSender } from '../utils/chatViewedSender';
 import { createMobileViewedConsent, type ConsentState } from '../utils/chatViewedConsent';
 import { readViewContext } from '../utils/chatViews';
 import { useChatViews } from '../hooks/useChatViews';
@@ -174,6 +175,10 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
   const [rosterSnapshot, setRosterSnapshot] = useState<{ session: ChatSession; value: RosterState } | null>(null);
   const showRoster = AppState.currentState === 'active' && rosterAccess?.isCurrent() && rosterAccess === sessionRef.current;
   const roster = showRoster && rosterSnapshot?.session === rosterAccess ? rosterSnapshot.value : null;
+  const viewedSenderRef = useRef<ReturnType<typeof createMobileViewedSender> | null>(null);
+  const [viewedSenderSnapshot,setViewedSenderSnapshot] = useState<{session:ChatSession;rows:ReadonlyMap<string,string>}|null>(null);
+  const viewedRows = AppState.currentState === 'active' && viewedSenderSnapshot && viewedSenderSnapshot.session===sessionRef.current
+    && viewedSenderSnapshot.session.isCurrent() ? viewedSenderSnapshot.rows : null;
   const consentRef = useRef<ReturnType<typeof createMobileViewedConsent> | null>(null);
   const [consentAccess, setConsentAccess] = useState<ChatSession | null>(null);
   const [consentPanel, setConsentPanel] = useState<{ session: ChatSession; state: ConsentState } | null>(null);
@@ -184,7 +189,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
   const views = useChatViews({ owner: user, roomId, current: () => isCurrent() && !denied.current,
     session: () => sessionRef.current, rows: messages,
     denied: () => {
-      denied.current = true; consentRef.current?.accept(null, false); deliveryRef.current?.pause(); rosterRef.current?.accept(null); senderPresentation.accept(null); setMessages([]); setRoom(null); setOutbox({ records: [], problems: [] });
+      denied.current = true; consentRef.current?.accept(null, false); viewedSenderRef.current?.accept(null); deliveryRef.current?.pause(); rosterRef.current?.accept(null); senderPresentation.accept(null); setMessages([]); setRoom(null); setOutbox({ records: [], problems: [] });
       setReady(false); historyRef.current?.dispose(); socketRef.current?.disconnect();
       setError(t('Conversation access is no longer available. Return to conversations to check access.'));
     },
@@ -194,7 +199,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
     },
   });
 
-  const listPresentation = useMemo(() => ({ appearance, senderRows: senderPresentation.rows, deliveryRows }), [appearance, senderPresentation.rows, deliveryRows]);
+  const listPresentation = useMemo(() => ({ appearance, senderRows: senderPresentation.rows, deliveryRows, viewedRows }), [appearance, senderPresentation.rows, deliveryRows, viewedRows]);
   const viewabilityConfigCallbackPairs = useRef([
     {viewabilityConfig: views.viewabilityConfig, onViewableItemsChanged: (event: Parameters<ReturnType<typeof useChatViews>['onViewableItemsChanged']>[0]) => {
       views.onViewableItemsChanged(event);
@@ -205,9 +210,10 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
       visibleDeliveryIds.current = viewableItems.filter(token => token.isViewable && typeof token.item?.id === 'string')
         .map(token => token.item.id);
       deliveryRef.current?.scheduleVisible();
+      viewedSenderRef.current?.schedule();
     }},
   ]).current;
-  useEffect(() => { deliveryRef.current?.scheduleVisible(); }, [messages]);
+  useEffect(() => { deliveryRef.current?.scheduleVisible(); viewedSenderRef.current?.schedule(); }, [messages]);
 
   useEffect(() => {
     const show = Keyboard.addListener('keyboardDidShow', () => {
@@ -270,11 +276,24 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
         }, rows => setDeliverySnapshot(rows ? {session,rows} : null), pollDelivery,
           () => mobileVisibleDeliveryPairs(deliveryMessages.current, visibleDeliveryIds.current, user.id)) : null;
         deliveryRef.current = directDelivery;
+        const visibleMine = () => mobileVisibleDeliveryPairs(deliveryMessages.current, visibleDeliveryIds.current, user.id);
+        const viewedSender = ordinary ? createMobileViewedSender({
+          isCurrent:foregroundDelivery, readSharedViewed:session.readSharedViewed,
+        }, rows => setViewedSenderSnapshot(rows ? {session,rows} : null), visibleMine) : null;
+        viewedSenderRef.current = viewedSender;
+        let viewedTimer: ReturnType<typeof setInterval> | null = null;
+        const setViewedSenderScope = (scope: ReturnType<typeof readViewContext>) => {
+          viewedSender?.accept(scope);
+          if (!scope && viewedTimer !== null) { clearInterval(viewedTimer); viewedTimer=null; }
+          if (scope && viewedTimer === null) viewedTimer = setInterval(() => {
+            if (foregroundDelivery() && visibleMine().length) viewedSender?.refresh();
+          }, 5000);
+        };
         const scopedConsent = ordinary ? createMobileViewedConsent({
           isCurrent: foregroundDelivery, directViewedConsent: session.directViewedConsent,
         }, state => setConsentPanel(state ? {session,state} : null), available => setConsentAccess(available ? session : null)) : null;
         consentRef.current = scopedConsent;
-        const invalidateConsent = () => scopedConsent?.accept(null, false);
+        const invalidateConsent = () => { scopedConsent?.accept(null, false); setViewedSenderScope(null); };
         const pauseDelivery = () => { deliveryEpoch++; deliveryNeedsHistory=false; directDelivery?.pause(); };
         const deliveryReads = new WeakMap<object, number>();
 
@@ -319,6 +338,9 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
           appState.remove(); groupRoster?.dispose(); directDelivery?.dispose();
           pollDelivery(false);
           scopedConsent?.dispose();
+          setViewedSenderScope(null);
+          viewedSender?.dispose();
+          if (viewedSenderRef.current === viewedSender) viewedSenderRef.current = null;
           if (consentRef.current === scopedConsent) consentRef.current = null;
           if (deliveryRef.current === directDelivery) deliveryRef.current = null;
           if (rosterRef.current === groupRoster) rosterRef.current = null;
@@ -341,6 +363,8 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
             const consentScope = !changed && fromCurrentVisit && data.success === true && data.directTextViewedSettingsAvailable === true
               ? readViewContext(data.viewContext, user, roomId) : null;
             scopedConsent?.accept(consentScope, Boolean(consentScope) && data?.directTextViewedAvailable === true);
+            setViewedSenderScope(!changed && fromCurrentVisit && data.success === true && data.directTextViewedAvailable === true
+              ? readViewContext(data.viewContext, user, roomId) : null);
             if (changed) {
               visibleDeliveryIds.current = [];
               pauseDelivery();
@@ -629,6 +653,8 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
 
   const renderItem = ({ item }: { item: any }) => {
     const isMine = item.sender_id === user?.id;
+    const readByPeer = isMine && item.attachment_id === null && typeof item.view_version === 'string'
+      && viewedRows?.get(item.id) === item.view_version;
     const delivered = isMine && item.attachment_id === null && typeof item.view_version === 'string'
       && deliveryRows?.get(item.id) === item.view_version;
     // Canonical presentation is separate from history/socket message fields.
@@ -641,7 +667,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
         {!isMine && <Text style={[styles.sender, {color: palette.accent}]}>{name || t("Team member")}</Text>}
         {item.message?<Text style={styles.message}>{item.message}</Text>:null}
         {item.attachment_id && <MediaAttachment sessionCurrent={isCurrent} onViewerVisibilityChange={visible => views.covered(visible, item.id)} path={`/chat/attachments/${item.attachment_id}/content`} name={item.attachment_name || 'attachment'} mime={item.attachment_type || 'application/octet-stream'}/>}
-        <Text style={styles.time}>{item.created_at === null ? t('Time unavailable') : new Date(item.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}{delivered ? ` · ${t('Delivered')}` : ''}</Text>
+        <Text style={styles.time}>{item.created_at === null ? t('Time unavailable') : new Date(item.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}{readByPeer ? ` · ${t('Read')}` : delivered ? ` · ${t('Delivered')}` : ''}</Text>
       </View>
     );
   };

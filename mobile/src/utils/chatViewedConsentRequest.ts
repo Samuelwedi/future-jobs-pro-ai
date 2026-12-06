@@ -1,4 +1,4 @@
-import type { ViewContext } from './chatViews';
+import type { ViewContext, ViewedMessage } from './chatViews';
 
 type Change = Readonly<{ enabled: boolean; expectedGrantId: string | null }>;
 type ConsentInit = {
@@ -17,24 +17,46 @@ const unavailable = () => new Error('Read-receipt setting was not confirmed.');
 
 // The caller must pass the explicit expo/fetch implementation, not global React Native
 // fetch or Axios. Bind beforeDispatch to the same SecureStore/account guard as chat.
-export async function requestMobileViewedConsent(options: {
+type ScopeOptions = {
   apiBase: string; token: string; scope: ViewContext; owner: { id: string; companyId: string };
-  roomId: string; change: Change | null; current: () => boolean;
-  beforeDispatch: () => Promise<void>; fetch: ConsentFetch; timeoutMs?: number;
-}): Promise<unknown> {
-  const { apiBase, token, scope, owner, roomId, change, current, beforeDispatch, fetch } = options;
+  roomId: string; current: () => boolean; beforeDispatch: () => Promise<void>;
+  fetch: ConsentFetch; timeoutMs?: number;
+};
+export function requestMobileViewedConsent(options: ScopeOptions & { change: Change | null }): Promise<unknown> {
+  return scopedReadReceiptRequest(options, {kind:'consent',change:options.change});
+}
+export function requestMobileViewedSender(options: ScopeOptions & { rows: readonly ViewedMessage[] }): Promise<unknown> {
+  return scopedReadReceiptRequest(options, {kind:'sender',rows:options.rows});
+}
+async function scopedReadReceiptRequest(options: ScopeOptions, intent:
+  {kind:'consent';change: Change | null} | {kind:'sender';rows:readonly ViewedMessage[]}): Promise<unknown> {
+  const { apiBase, token, scope, owner, roomId, current, beforeDispatch, fetch } = options;
+  const change = intent.kind==='consent' ? intent.change : null;
   if (!current() || scope.actorId !== owner.id || scope.companyId !== owner.companyId || scope.roomId !== roomId
     || !scopeId.test(owner.id) || !scopeId.test(owner.companyId) || !scopeId.test(scope.membershipInstanceId)
     || !safeRoom.test(roomId) || roomId.startsWith('support-ticket-')
     || !canonicalAPI.test(apiBase) || /\s/.test(apiBase + roomId)
-    || !token || /[\r\n\s]/.test(token)
+    || !token || /\s/.test(token)
     || (change !== null && (typeof change.enabled !== 'boolean'
       || (change.enabled ? change.expectedGrantId !== null : !change.expectedGrantId || !scopeId.test(change.expectedGrantId))))) {
     throw unavailable();
   }
+  let messages: string | undefined;
+  if (intent.kind==='sender') {
+    const ids = new Set<string>();
+    if (!intent.rows.length || intent.rows.length > 50) throw unavailable();
+    const pairs = Array.from(intent.rows, row => {
+      if (!row || typeof row.id !== 'string' || typeof row.viewVersion !== 'string'
+        || !scopeId.test(row.id) || !scopeId.test(row.viewVersion) || /\s/.test(row.id + row.viewVersion)
+        || ids.has(row.id)) throw unavailable();
+      ids.add(row.id);
+      return row.id + ':' + row.viewVersion;
+    });
+    messages = pairs.join(',');
+  }
   const fields = { expectedActorId: owner.id, expectedCompanyId: owner.companyId, membershipInstanceId: scope.membershipInstanceId };
-  const path = apiBase + '/chat/room/' + encodeURIComponent(roomId) + '/viewed-consent';
-  const url = change ? path : path + '?' + Object.entries(fields).map(([k, v]) => k + '=' + encodeURIComponent(v)).join('&');
+  const path = apiBase + '/chat/room/' + encodeURIComponent(roomId) + (intent.kind==='sender' ? '/viewed-receipts' : '/viewed-consent');
+  const url = change ? path : path + '?' + Object.entries(messages ? {...fields,messages} : fields).map(([k, v]) => k + '=' + encodeURIComponent(v)).join('&');
   const body = change ? JSON.stringify({ ...fields, enabled: change.enabled, expectedGrantId: change.expectedGrantId }) : undefined;
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;

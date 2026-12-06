@@ -11,6 +11,7 @@ function fixture(){const pending=deferred(),events=[],c={input:'hello',sending:f
  c.roomScopeRevision={current:0};c.denied={current:false};c.views={covered:()=>{},history:()=>false,failed:()=>{}};
  c.senderPresentation={accept(){}};c.senderPresentationScope=()=>null;
  c.deliveryRef={current:null};c.createMobileDirectTextDelivery=()=>({accept(){},pause(){},dispose(){}});
+ c.viewedSenderRef={current:null};c.createMobileViewedSender=()=>({accept(){},dispose(){}});
  c.consentRef={current:null};c.createMobileViewedConsent=()=>({accept(){},dispose(){}});
  c.rosterRef={current:null};c.createGroupRoster=()=>({accept(){},close(){},dispose(){}});
  c.createChatHistory=createChatHistory;c.historyRef={current:null};c.nearBottom={current:true};c.scrollAfterLayout={current:false};c.setHistory=()=>{};

@@ -7,6 +7,7 @@ export const screenCopy: Record<string, [string, string]> = {
   "Retry loading group members": ["Volver a cargar los miembros del grupo", "Réessayer de charger les membres du groupe"],
   "Group members could not be loaded.": ["No se pudieron cargar los miembros del grupo.", "Impossible de charger les membres du groupe."],
   "Loading group members…": ["Cargando miembros del grupo…", "Chargement des membres du groupe…"],
+  "Read": ["Leído", "Lu"],
   "Read receipts for this chat": ["Confirmaciones de lectura de este chat", "Confirmations de lecture pour cette discussion"],
   "Sharing is optional. Turning it off removes the read receipts you shared in this chat.": ["Compartir es opcional. Si lo desactivas, se eliminarán las confirmaciones de lectura que compartiste en este chat.", "Le partage est facultatif. Le désactiver supprime les confirmations de lecture que vous avez partagées dans cette discussion."],
   "Checking read receipts": ["Comprobando las confirmaciones de lectura", "Vérification des confirmations de lecture"],
