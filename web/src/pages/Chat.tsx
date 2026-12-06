@@ -14,6 +14,7 @@ import { createHistoryController, createHistoryState, historyView, mergeHistoryR
 import { createPrivateViewObserver, parseViewHistory, privateViewLabel, PRIVATE_VIEW_HISTORY_NOTE, type ViewCount } from '../services/chatViews';
 import { createWebSenderPresentation, webSenderIds, type ChatSenderRows } from '../services/chatSenderPresentation';
 import { createWebDirectTextDelivery, webVisibleDeliveryPairs } from '../services/chatDirectTextDelivery';
+import { createWebViewedRecipient, webVisibleViewedPairs } from '../services/chatViewedRecipient';
 import { createWebViewedSender } from '../services/chatViewedSender';
 import { createWebViewedConsent, type ConsentState } from '../services/chatViewedConsent';
 import { createGroupRoster, type RosterState } from '../services/chatGroupRoster';
@@ -130,6 +131,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
   const currentDelivery = deliverySnapshot?.session === sessionRef.current && deliverySnapshot.session.isCurrent()
     ? deliverySnapshot.rows : null;
   const deliveryController = useRef<ReturnType<typeof createWebDirectTextDelivery> | null>(null);
+  const viewedRecipientRef=useRef<ReturnType<typeof createWebViewedRecipient>|null>(null);
   const viewedSenderRef=useRef<ReturnType<typeof createWebViewedSender>|null>(null);
   const [viewedSenderSnapshot,setViewedSenderSnapshot]=useState<{session:ChatSession;rows:ReadonlyMap<string,string>}|null>(null);
   const currentViewed=viewedSenderSnapshot?.session===sessionRef.current && viewedSenderSnapshot.session.isCurrent()
@@ -292,13 +294,26 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
       rows=>setDeliverySnapshot(rows ? {session,rows} : null), enabled=>setDeliveryReady(enabled ? session : null),
       () => webVisibleDeliveryPairs(messageListRef.current));
     deliveryController.current = directDelivery;
-    const viewedConsentController = isSupport ? null : createWebViewedConsent(session,
+    let consentMutations=0;
+    const viewedRecipient=isSupport ? null : createWebViewedRecipient(session,()=>webVisibleViewedPairs(messageListRef.current),
+      ()=>pageActive.current && foreground.current.active && !chooserOpen.current && consentMutations===0
+        && document.visibilityState==='visible' && document.hasFocus());
+    viewedRecipientRef.current=viewedRecipient;
+    const viewedConsentController = isSupport ? null : createWebViewedConsent({
+      isCurrent:session.isCurrent,
+      directViewedConsent: async (context,change,guard) => {
+        if (!change) return session.directViewedConsent(context,null,guard);
+        consentMutations++;viewedRecipient?.interrupt();
+        try {return await session.directViewedConsent(context,change,guard);}
+        finally {consentMutations--;viewedRecipient?.refresh();}
+      },
+    },
       value=>setViewedConsentSnapshot(value?{session,value}:null), enabled=>setViewedConsentAccess(enabled?session:null));
     viewedConsentRef.current=viewedConsentController;
     const viewedSender=isSupport ? null : createWebViewedSender(session,
       rows=>setViewedSenderSnapshot(rows?{session,rows}:null),()=>webVisibleDeliveryPairs(messageListRef.current));
     viewedSenderRef.current=viewedSender;
-    const clearSender = () => { viewedSender?.accept(null); sender?.accept(null); groupRoster?.accept(null); directDelivery?.accept(null); viewedConsentController?.accept(null); };
+    const clearSender = () => { viewedRecipient?.accept(null); viewedSender?.accept(null); sender?.accept(null); groupRoster?.accept(null); directDelivery?.accept(null); viewedConsentController?.accept(null); };
     if (sender) window.addEventListener('chat-views-unsupported', clearSender);
     const historyController = createHistoryController<Message>(historyState.current, {
       readMessages: query => session.readMessages({ ...query, views: !isSupport }),
@@ -311,6 +326,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
         groupRoster?.accept(data.groupMemberPresentationAvailable === true ? next : null);
         viewsRef.current?.acceptHistory(data);
         directDelivery?.accept(data.directTextDeliveryAvailable === true ? next : null, data.messages);
+        viewedRecipient?.accept(data.directTextViewedAvailable === true ? next : null, data.messages);
         viewedSender?.accept(data.directTextViewedAvailable === true ? next : null);
         viewedConsentController?.accept(data.directTextViewedSettingsAvailable === true ? next : null, data.directTextViewedAvailable === true);
         return true;
@@ -384,6 +400,8 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
       active = false;
       historyController.dispose();
       sender?.dispose(); groupRoster?.dispose(); directDelivery?.dispose(); viewedConsentController?.dispose();
+      viewedRecipient?.dispose();
+      if (viewedRecipientRef.current===viewedRecipient) viewedRecipientRef.current=null;
       viewedSender?.dispose();
       if (viewedSenderRef.current===viewedSender) viewedSenderRef.current=null;
       if (viewedConsentRef.current===viewedConsentController) viewedConsentRef.current=null;
@@ -413,8 +431,8 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
     return () => { observer.dispose(); if (viewsRef.current === observer) viewsRef.current = null; };
   }, [viewEpoch, roomId, user]);
 
-  const beginChooser = () => { chooserOpen.current = true; viewsRef.current?.interrupt(); setViewCount(null); };
-  const endChooser = () => { chooserOpen.current = false; };
+  const beginChooser = () => { chooserOpen.current = true; viewedRecipientRef.current?.interrupt(); viewsRef.current?.interrupt(); setViewCount(null); };
+  const endChooser = () => { chooserOpen.current = false; viewedRecipientRef.current?.refresh(); };
 
   const acquireSession = () => {
     if (!pageActive.current || !isCurrent() || document.visibilityState === 'hidden' || !document.hasFocus()) return null;
@@ -594,6 +612,8 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
         data-chat-sender={!isMine && !isSupport ? msg.sender_id : undefined} sx={{ display: 'flex', justifyContent: isMine ? 'flex-end' : 'flex-start', mb: 1.5 }}>
         {!isMine && <Avatar src={senderAvatar || undefined} sx={{width:28,height:28,mr:1}}>{senderName.charAt(0)}</Avatar>}
         <Paper
+          data-chat-shared-viewed-id={!isMine && !isSupport && msg.attachment_id===null && msg.message?.trim() ? msg.id : undefined}
+          data-chat-shared-viewed-version={!isMine && !isSupport && msg.attachment_id===null && msg.message?.trim() ? msg.view_version : undefined}
           data-chat-view-id={!isMine && !isSupport ? msg.id : undefined}
           data-chat-view-version={!isMine && !isSupport ? msg.view_version : undefined}
           sx={{
@@ -738,7 +758,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
         {history.hasOlder && <Button disabled={!ready || !!history.busy || history.refreshRequired} onClick={() => void historyRef.current?.older()}>{history.pageError && !history.gaps ? 'Retry older messages' : 'Load older messages'}</Button>}
         {history.initialized && history.hasOlder === false && !history.gaps && <Typography variant="caption" sx={{ color: '#7D8FA2', p: 1 }}>Beginning of conversation</Typography>}
       </Box>
-      <Box ref={messageListRef} onScroll={() => { senderController.current?.schedule(); deliveryController.current?.schedule(); viewedSenderRef.current?.schedule(); }} sx={{ flex: 1, minHeight: 420, maxHeight: 'calc(100vh - 260px)', overflowY: 'auto', p: { xs: 2, md: 3 }, bgcolor: palette.background }}>
+      <Box ref={messageListRef} onScroll={() => { viewedRecipientRef.current?.breakContinuity(); senderController.current?.schedule(); deliveryController.current?.schedule(); viewedSenderRef.current?.schedule(); }} sx={{ flex: 1, minHeight: 420, maxHeight: 'calc(100vh - 260px)', overflowY: 'auto', p: { xs: 2, md: 3 }, bgcolor: palette.background }}>
         {messages.length === 0 && history.initialized && !error && <Stack alignItems="center" justifyContent="center" sx={{ minHeight: 350 }}><ForumOutlined sx={{ color: '#526579', fontSize: 54 }} /><Typography sx={{ color: '#FFF', mt: 2 }}>No messages yet</Typography><Typography sx={{ color: '#7D8FA2' }}>Send the first message to begin.</Typography></Stack>}
         {messages.map(renderMessage)}
       </Box>

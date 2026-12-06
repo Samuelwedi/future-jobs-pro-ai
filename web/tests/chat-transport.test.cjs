@@ -108,3 +108,20 @@ test('sender read receipts use a bounded read-only scoped request without a cons
  assert.equal(init.body,undefined);assert.equal(init.method,undefined);assert.equal(init.redirect,'error');assert.equal(init.cache,'no-store');
  assert.doesNotMatch(url,/grant/i);
 });
+
+test('recipient receipt checks and writes require an exact scoped guard with grants in POST bodies',async()=>{
+ const f=fixture(),session=f.chat.openChatSession('private/room',f.owner,()=>true);
+ const scope={actorId:f.owner.id,companyId:f.owner.companyId,roomId:'private/room',membershipInstanceId:'current-member'};
+ const messages=[{id:'message',viewVersion:'exact-version'}],grantId='synthetic-grant';
+ await assert.rejects(session.sharedViewedRecipient(scope,grantId,messages,false,()=>false));
+ await assert.rejects(session.sharedViewedRecipient({...scope,companyId:'other'},grantId,messages,true,()=>true));
+ assert.equal(f.calls.length,0);
+ for(const write of [false,true]){
+  f.queue.push(async()=>response());
+  await session.sharedViewedRecipient(scope,grantId,messages,write,()=>true);
+  const {url,init}=f.calls.at(-1);
+  assert.ok(url.endsWith(write?'/viewed-receipts':'/viewed-eligibility'));
+  assert.ok(!url.includes(grantId));assert.equal(init.method,'POST');assert.equal(init.redirect,'error');assert.equal(init.cache,'no-store');
+  assert.deepEqual(JSON.parse(init.body),{expectedActorId:f.owner.id,expectedCompanyId:f.owner.companyId,membershipInstanceId:'current-member',grantId,messages});
+ }
+});

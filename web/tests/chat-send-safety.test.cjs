@@ -48,6 +48,7 @@ test('history, polling, focus, reconnect and socket callbacks are scoped, dedupl
  const {c}=fixture(),history=[],rooms=[],callbacks={};let joins=0,disconnects=0,joinAck;
  c.deliveryController={current:null};c.webVisibleDeliveryPairs=()=>[];
  c.createWebDirectTextDelivery=()=>({accept(){},dispose(){}});
+ c.viewedRecipientRef={current:null};c.createWebViewedRecipient=()=>({accept(){},dispose(){}});
  c.viewedSenderRef={current:null};c.createWebViewedSender=()=>({accept(){},dispose(){}});
  c.viewedConsentRef={current:null};c.viewedScopes=[];c.createWebViewedConsent=()=>({accept:scope=>c.viewedScopes.push(scope),dispose(){}});
  c.rosterRef={current:null};c.createGroupRoster=()=>({accept(){},dispose(){}});
