@@ -3,6 +3,11 @@ import { captureAuthSession } from './authSession';
 import { chatOwnerKey, readChatOwner, type ChatOwner } from './chatSession';
 
 const uuid = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(value);
+export const ownDisplayNameChanged='own-display-name-changed';
+export function refreshOwnDisplayNameElsewhere() {
+  // In-memory invalidation only, never dispatch the name, token or revision.
+  window.dispatchEvent(new window.Event(ownDisplayNameChanged));
+}
 export type DisplayProfile = Readonly<{ displayName: string | null; revision: string | null }>;
 type Outcome = { kind: 'profile'; profile: DisplayProfile } | { kind: 'unavailable' | 'preview-unavailable' | 'disabled' | 'invalid' | 'conflict' | 'unknown' | 'stale' };
 

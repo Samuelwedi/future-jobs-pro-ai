@@ -37,6 +37,7 @@ function render(pathname, user) {
     '@mui/material': ui, '@mui/icons-material': ui,
     '../services/authSession': {}, './NotificationCenter': { default: 'NotificationCenter', __esModule: true },
     './AppThemeProvider': { useAppTheme: () => ({ toggle() {} }) }, '../services/api': { API_BASE: 'http://synthetic.invalid' },
+    '../hooks/useOwnShellIdentity': { useOwnShellIdentity: () => ({ name: '', initials: 'U' }) },
   };
   const code = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.React, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText;
   vm.runInNewContext(code, { module, exports: module.exports, require(key) { assert(Object.hasOwn(imports, key), key); return imports[key]; } });

@@ -72,6 +72,7 @@ const AskLucy = lazy(()=>import('../pages/AskLucy'));
 import NotificationCenter from './NotificationCenter';
 import { useAppTheme } from './AppThemeProvider';
 import { API_BASE } from '../services/api';
+import { useOwnShellIdentity } from '../hooks/useOwnShellIdentity';
 
 // ─── Navigation Configuration ──────────────────────────────────
 const navConfig = [
@@ -168,6 +169,7 @@ const managerOnlyPaths=new Set(['/company-settings','/operations','/admin-dashbo
 export default function Layout() {
   const navigate = useNavigate();
   const location = useLocation();
+  const identity=useOwnShellIdentity(location.pathname);
   const isReportsRoute = useMatch('/reports');
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('md'));
@@ -217,9 +219,6 @@ export default function Layout() {
     setOpenCategories(prev => ({ ...prev, [category]: !prev[category] }));
   };
 
-  const initials = user
-    ? `${user.firstName?.charAt(0) || ''}${user.lastName?.charAt(0) || ''}`
-    : 'U';
   const canManage=['boss','owner','manager','admin'].includes(String(user?.role||'').toLowerCase());
 
   const drawerContent = (
@@ -313,9 +312,9 @@ export default function Layout() {
                 {appTheme.mode === 'dark' ? <Brightness7 /> : <Brightness4 />}
               </IconButton>
             </Tooltip>
-            <IconButton onClick={handleMenuClick} sx={{ p: 0 }}>
-              <Avatar sx={{ bgcolor: '#00D4FF', color: '#0A0A0A' }}>
-                {initials}
+            <IconButton onClick={handleMenuClick} sx={{ p: 0 }} aria-label={identity.name ? `Account menu for ${identity.name}` : 'Account menu'}>
+              <Avatar src={identity.avatar} alt="" imgProps={{referrerPolicy:'no-referrer'}} sx={{ bgcolor: '#00D4FF', color: '#0A0A0A' }}>
+                {identity.initials}
               </Avatar>
             </IconButton>
             <Menu
@@ -326,7 +325,10 @@ export default function Layout() {
             >
               <MenuItem onClick={() => { navigate('/settings'); handleCloseMenu(); }} sx={{ color: '#FFF' }}>
                 <ListItemIcon><Person sx={{ color: '#FFF' }} /></ListItemIcon>
-                Profile
+                <Box sx={{minWidth:0,maxWidth:220}}>
+                  <Typography noWrap sx={{fontSize:'inherit'}}>Profile</Typography>
+                  {identity.name && <Typography noWrap variant="caption" color="#C7D3DE">{identity.name}</Typography>}
+                </Box>
               </MenuItem>
               <MenuItem onClick={handleLogout} sx={{ color: '#FFF' }}>
                 <ListItemIcon><LogoutIcon sx={{ color: '#F44336' }} /></ListItemIcon>

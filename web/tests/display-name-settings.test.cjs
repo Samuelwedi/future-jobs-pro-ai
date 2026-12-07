@@ -23,7 +23,7 @@ function fixture() {
   let currentOwner = owner, generation = 1;
   const readChatOwner=()=>currentOwner;
   const captureAuthSession=()=>{const initial=generation;return {isCurrent:()=>generation===initial};};
-  const window = {setTimeout:()=>1,clearTimeout(){},addEventListener:(event,fn)=>listeners.set(event,fn),removeEventListener:event=>listeners.delete(event)};
+  const window = {Event,dispatchEvent:ev=>listeners.get(ev.type)?.(ev),setTimeout:()=>1,clearTimeout(){},addEventListener:(event,fn)=>listeners.set(event,fn),removeEventListener:event=>listeners.delete(event)};
   const auth = { readChatOwner, chatOwnerKey:item=>JSON.stringify(item) };
   const service = load('services/displayProfile.ts',{'./authSession':{captureAuthSession},'./api':{API_BASE:'https://api.example.invalid'},'./chatSession':auth},{
     window,fetch:(url,init)=>{const d=deferred();requests.push({url,init,...d});return d.promise;},

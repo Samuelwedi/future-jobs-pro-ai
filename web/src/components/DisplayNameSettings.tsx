@@ -1,7 +1,7 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import { Alert, Box, Button, Stack, TextField, Typography } from '@mui/material';
 import { readChatOwner } from '../services/chatSession';
-import { normalizeDisplayName, openWebDisplayProfile, type DisplayProfile } from '../services/displayProfile';
+import { normalizeDisplayName, openWebDisplayProfile, refreshOwnDisplayNameElsewhere, type DisplayProfile } from '../services/displayProfile';
 
 type ProfileSession = ReturnType<typeof openWebDisplayProfile>;
 type Attempt = { name: string | null; revision: string | null; conflict: boolean };
@@ -95,6 +95,7 @@ export default function DisplayNameSettings() {
       if (!session.current()) return;
       if (result.kind === 'profile') {
         replaceProfile(result.profile);
+        refreshOwnDisplayNameElsewhere();
         updateDraft(result.profile.displayName ?? '');
         setStatus({ severity: 'success', text: name ? 'Display name saved.' : 'Using your profile name.' });
       } else if (result.kind === 'invalid') {
@@ -124,6 +125,7 @@ export default function DisplayNameSettings() {
       const confirmed = !pending.conflict && result.profile.displayName === pending.name
         && result.profile.revision !== null && result.profile.revision !== pending.revision;
       replaceProfile(result.profile);
+      refreshOwnDisplayNameElsewhere();
       setAttempt(null);
       if (confirmed) {
         updateDraft(result.profile.displayName ?? '');
