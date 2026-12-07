@@ -1,11 +1,13 @@
 import { homeGridLayout } from '../utils/responsiveLayout';
+import { useOwnDisplayName } from '../hooks/useOwnDisplayName';
+import { homeIdentity } from '../utils/homeIdentity';
 import {DeviceEventEmitter} from 'react-native';
 import {startBackgroundLocation,stopBackgroundLocation} from '../services/backgroundLocation';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View, Text, StyleSheet, TouchableOpacity, ScrollView,
   Alert, ActivityIndicator, RefreshControl, AppState,
-  useWindowDimensions, Animated,
+  useWindowDimensions, Animated, Image,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useAuth } from '../context/AuthContext';
@@ -44,7 +46,12 @@ function HomeWorkspace() {
   const { fontScale } = useWindowDimensions();
   const [contentWidth, setContentWidth] = useState(0);
   const grid = homeGridLayout(contentWidth, fontScale);
-  const { user, logout } = useAuth();
+  const { user, logout, refreshUser, isLogoutPending } = useAuth();
+  const {displayName,refreshDisplayName}=useOwnDisplayName(user,isLogoutPending);
+  const [failedAvatar,setFailedAvatar]=useState<string|null>(null);
+  const identity=homeIdentity(isLogoutPending()?null:user,displayName);
+  const shownAvatar=useRef(identity.avatar);
+  shownAvatar.current=identity.avatar;
   const { t, lang } = useLang();
   const navigation = useNavigation<any>();
   const [projects, setProjects] = useState<any[]>([]);
@@ -418,7 +425,7 @@ function HomeWorkspace() {
     return <View style={[investorStyles.screen, investorStyles.loadingCenter]}><ActivityIndicator size="large" color="#67E8F9" /></View>;
   }
 
-  const greeting = t('greeting', { firstName: user?.firstName || '' });
+  const greeting = t('greeting', { firstName: identity.name });
 
   const quickActions = [
     { icon: 'photo-camera', color: '#00D4FF', gradient: ['#00D4FF', '#007AFF'], label: 'Photo', screen: 'Camera', needsProject: true },
@@ -483,17 +490,20 @@ function HomeWorkspace() {
       <ScrollView
         onLayout={event => setContentWidth(event.nativeEvent.layout.width)}
         contentContainerStyle={investorStyles.scrollContent}
-        refreshControl={<RefreshControl refreshing={false} onRefresh={() => { loadData(); loadSchedules(); loadAISuggestions(); loadActiveEntry(); void refreshLocation(); }} tintColor="#67E8F9" />}
+        refreshControl={<RefreshControl refreshing={false} onRefresh={() => { loadData(); loadSchedules(); loadAISuggestions(); loadActiveEntry(); void refreshLocation(); refreshDisplayName(); void refreshUser().catch(()=>{}); }} tintColor="#67E8F9" />}
         showsVerticalScrollIndicator={false}
       >
         <View style={investorStyles.topBar}>
           <View style={investorStyles.identity}>
             <LinearGradient colors={['#67E8F9', '#2563EB']} style={investorStyles.avatar}>
-              <Text style={investorStyles.avatarText}>{user?.firstName?.charAt(0).toUpperCase()}{user?.lastName?.charAt(0).toUpperCase()}</Text>
+              {identity.avatar && identity.avatar!==failedAvatar
+                ? <Image key={identity.avatar} source={{uri:identity.avatar}} style={StyleSheet.absoluteFill} resizeMode="cover" accessible={false}
+                    onError={()=>{if(shownAvatar.current===identity.avatar)setFailedAvatar(identity.avatar);}} />
+                : <Text style={investorStyles.avatarText}>{identity.initials}</Text>}
             </LinearGradient>
-            <View>
+            <View style={{flex:1,minWidth:0}}>
               <Text style={investorStyles.date}>{todayLabel.toUpperCase()}</Text>
-              <Text style={investorStyles.greeting}>{greeting}</Text>
+              <Text style={investorStyles.greeting} numberOfLines={2} accessibilityLabel={greeting}>{greeting}</Text>
             </View>
           </View>
           <TouchableOpacity accessibilityLabel={t("Open profile")} style={investorStyles.profileButton} onPress={() => navigation.navigate('Profile')}>
@@ -649,7 +659,7 @@ const investorStyles = StyleSheet.create({
   scrollContent: { paddingTop: 16, paddingHorizontal: 18, paddingBottom: 54 },
   topBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 18 },
   identity: { flexDirection: 'row', alignItems: 'center', flex: 1 },
-  avatar: { width: 45, height: 45, borderRadius: 15, alignItems: 'center', justifyContent: 'center', marginRight: 11 },
+  avatar: { overflow: 'hidden', width: 45, height: 45, borderRadius: 15, alignItems: 'center', justifyContent: 'center', marginRight: 11 },
   avatarText: { color: '#06121D', fontSize: 16, fontWeight: '900' },
   date: { color: '#6E8398', fontSize: 8, fontWeight: '900', letterSpacing: 1.2 },
   greeting: { color: '#F8FAFC', fontSize: 18, fontWeight: '900', marginTop: 3 },
