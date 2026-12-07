@@ -211,14 +211,14 @@ test('real list callbacks preserve a scrolled-up reader and scroll only a pendin
     ts.forEachChild(node, visit);
   }
   visit(ast);
-  let scrolls = 0;
-  const c = { views: { scroll() {}, layout() {} }, nearBottom: { current: true }, scrollAfterLayout: { current: false }, keyboardVisible: true,
+  let scrolls = 0, interruptions = 0;
+  const c = { sharedRead:{breakContinuity(){interruptions++;}}, views: { scroll() {}, layout() {} }, nearBottom: { current: true }, scrollAfterLayout: { current: false }, keyboardVisible: true,
     flatListRef: { current: { scrollToEnd: () => scrolls++ } } };
   const onScroll = evaluate(`result = ${callbacks.onScroll}`, c);
   const onSize = evaluate(`result = ${callbacks.onContentSizeChange}`, c);
   const onLayout = evaluate(`result = ${callbacks.onLayout}`, c);
   onScroll({ nativeEvent: { contentSize: { height: 2000 }, layoutMeasurement: { height: 600 }, contentOffset: { y: 400 } } });
-  onSize(); onLayout(); assert.equal(scrolls, 0);
+  onSize(); onLayout(); assert.equal(scrolls, 0);assert.equal(interruptions,3);
   c.scrollAfterLayout.current = true;
   onScroll({ nativeEvent: { contentSize: { height: 2200 }, layoutMeasurement: { height: 600 }, contentOffset: { y: 500 } } });
   onSize(); assert.equal(scrolls, 0, 'scroll-away cancels a pending live append scroll');

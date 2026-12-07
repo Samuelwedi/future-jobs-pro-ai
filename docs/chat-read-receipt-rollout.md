@@ -32,3 +32,9 @@ On the isolated test stack, with two synthetic accounts:
    must not grant eligibility to text sent before that new opt-in.
 
 This runbook is not authorization to migrate, deploy, or change live settings.
+
+### Native recipient preflight (private testing only)
+
+Mobile recording uses the current, ordinary direct-chat history, the owner's verified active grant and fresh native geometry for the exact incoming text version. It does not derive shared receipts from FlatList viewability keys, merely fetching the chat, delivery labels or private unread counts. A fully clipped row must remain eligible for a continuous measured second plus measurement margin. Settings, chooser and attachment viewer coverage, text input/keyboard, app deactivation, Android window blur, navigation or stale measurements interrupt collection. The separate prospective eligibility response must confirm each exact candidate before the app attempts to record a shared receipt.
+
+Before enabling it in any shared environment, use a signed private Android and iPhone build and two synthetic users against the isolated stack. Verify opt-out and operational pause; fetch/peek without reading; a stationary full text bubble after resume (no scroll); partial and oversized bubbles; mixed text/media; settings, keyboard, image viewer, chooser and Android notification shade over a visible bubble; account/room change while reads or writes are pending; and a stale row revision. Sender must see positive shared Read only for the confirmed exact version. Synthetic measurements are not evidence for system compositor, OEM or OS behavior. Keep default-off until signed-device results and isolated integration are recorded.

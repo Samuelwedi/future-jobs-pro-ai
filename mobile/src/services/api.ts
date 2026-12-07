@@ -611,6 +611,12 @@ class ApiService {
           membershipInstanceId: context.membershipInstanceId, messages: messages.map(row => ({ ...row })),
         }, visible);
       },
+      sharedViewedRecipient: (scope: ViewContext, grantId: string, rows: readonly ViewedMessage[], write: boolean, guard: () => boolean) => {
+        const { fetch } = require('expo/fetch') as typeof import('expo/fetch');
+        const { requestMobileViewedRecipient } = require('../utils/chatViewedConsentRequest') as typeof import('../utils/chatViewedConsentRequest');
+        return requestMobileViewedRecipient({apiBase:API_URL, token, scope, owner, roomId, grantId, rows, write,
+          current:() => isCurrent() && guard(), beforeDispatch, fetch});
+      },
       readSharedViewed: (scope: ViewContext, rows: readonly ViewedMessage[], guard: () => boolean) => {
         const { fetch } = require('expo/fetch') as typeof import('expo/fetch');
         const { requestMobileViewedSender } = require('../utils/chatViewedConsentRequest') as typeof import('../utils/chatViewedConsentRequest');

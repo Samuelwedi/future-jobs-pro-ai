@@ -28,8 +28,12 @@ export function requestMobileViewedConsent(options: ScopeOptions & { change: Cha
 export function requestMobileViewedSender(options: ScopeOptions & { rows: readonly ViewedMessage[] }): Promise<unknown> {
   return scopedReadReceiptRequest(options, {kind:'sender',rows:options.rows});
 }
+export function requestMobileViewedRecipient(options: ScopeOptions & {grantId:string;rows:readonly ViewedMessage[];write:boolean}): Promise<unknown> {
+  return scopedReadReceiptRequest(options, {kind:'recipient',rows:options.rows,grantId:options.grantId,write:options.write});
+}
 async function scopedReadReceiptRequest(options: ScopeOptions, intent:
-  {kind:'consent';change: Change | null} | {kind:'sender';rows:readonly ViewedMessage[]}): Promise<unknown> {
+  {kind:'consent';change: Change | null} | {kind:'sender';rows:readonly ViewedMessage[]}
+  | {kind:'recipient';rows:readonly ViewedMessage[];grantId:string;write:boolean}): Promise<unknown> {
   const { apiBase, token, scope, owner, roomId, current, beforeDispatch, fetch } = options;
   const change = intent.kind==='consent' ? intent.change : null;
   if (!current() || scope.actorId !== owner.id || scope.companyId !== owner.companyId || scope.roomId !== roomId
@@ -42,22 +46,29 @@ async function scopedReadReceiptRequest(options: ScopeOptions, intent:
     throw unavailable();
   }
   let messages: string | undefined;
-  if (intent.kind==='sender') {
+  let exact:ViewedMessage[]|undefined;
+  if (intent.kind!=='consent') {
+    if (intent.kind==='recipient' && (typeof intent.grantId!=='string' || intent.grantId.length!==36
+      || !scopeId.test(intent.grantId) || typeof intent.write!=='boolean')) throw unavailable();
     const ids = new Set<string>();
     if (!intent.rows.length || intent.rows.length > 50) throw unavailable();
-    const pairs = Array.from(intent.rows, row => {
+    exact = Array.from(intent.rows, row => {
       if (!row || typeof row.id !== 'string' || typeof row.viewVersion !== 'string'
         || !scopeId.test(row.id) || !scopeId.test(row.viewVersion) || /\s/.test(row.id + row.viewVersion)
         || ids.has(row.id)) throw unavailable();
       ids.add(row.id);
-      return row.id + ':' + row.viewVersion;
+      return {id:row.id,viewVersion:row.viewVersion};
     });
-    messages = pairs.join(',');
+    if (intent.kind==='sender') messages = exact.map(row=>row.id+':'+row.viewVersion).join(',');
   }
   const fields = { expectedActorId: owner.id, expectedCompanyId: owner.companyId, membershipInstanceId: scope.membershipInstanceId };
-  const path = apiBase + '/chat/room/' + encodeURIComponent(roomId) + (intent.kind==='sender' ? '/viewed-receipts' : '/viewed-consent');
-  const url = change ? path : path + '?' + Object.entries(messages ? {...fields,messages} : fields).map(([k, v]) => k + '=' + encodeURIComponent(v)).join('&');
-  const body = change ? JSON.stringify({ ...fields, enabled: change.enabled, expectedGrantId: change.expectedGrantId }) : undefined;
+  const endpoint = intent.kind==='consent' ? 'viewed-consent'
+    : intent.kind==='sender' || intent.write ? 'viewed-receipts' : 'viewed-eligibility';
+  const path = apiBase + '/chat/room/' + encodeURIComponent(roomId) + '/' + endpoint;
+  const body = intent.kind==='recipient' ? JSON.stringify({...fields,grantId:intent.grantId,messages:exact})
+    : change ? JSON.stringify({...fields,enabled:change.enabled,expectedGrantId:change.expectedGrantId}) : undefined;
+  const url = body!==undefined ? path : path + '?' + Object.entries(messages ? {...fields,messages} : fields)
+    .map(([k, v]) => k + '=' + encodeURIComponent(v)).join('&');
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const stillCurrent = () => { if (controller.signal.aborted || !current()) throw unavailable(); };
@@ -70,9 +81,9 @@ async function scopedReadReceiptRequest(options: ScopeOptions, intent:
         await beforeDispatch();
         stillCurrent();
         const response = await fetch(url, {
-          method: change ? 'POST' : 'GET', redirect: 'error', credentials: 'omit', signal: controller.signal,
+          method: body!==undefined ? 'POST' : 'GET', redirect: 'error', credentials: 'omit', signal: controller.signal,
           headers: { Authorization: 'Bearer ' + token, 'Cache-Control': 'no-store', Accept: 'application/json',
-            ...(change ? { 'Content-Type': 'application/json' } : {}) }, ...(body !== undefined ? { body } : {}),
+            ...(body!==undefined ? { 'Content-Type': 'application/json' } : {}) }, ...(body !== undefined ? { body } : {}),
         });
         stillCurrent();
         if (response.ok !== true || response.status !== 200 || response.redirected !== false || response.url !== url

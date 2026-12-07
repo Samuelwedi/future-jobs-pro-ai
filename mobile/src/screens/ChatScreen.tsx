@@ -21,6 +21,8 @@ import { createMobileViewedSender } from '../utils/chatViewedSender';
 import { createMobileViewedConsent, type ConsentState } from '../utils/chatViewedConsent';
 import { readViewContext } from '../utils/chatViews';
 import { useChatViews } from '../hooks/useChatViews';
+import { createMobileViewedRecipient } from '../utils/chatViewedRecipient';
+import { sharedChatMonotonicNow, sharedChatReadMeasurementBudget, useSharedChatReadMeasurements } from '../hooks/useSharedChatReadMeasurements';
 import { MaterialIcons } from '@expo/vector-icons';
 
 import * as DocumentPicker from 'expo-document-picker';
@@ -179,6 +181,12 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
   const [viewedSenderSnapshot,setViewedSenderSnapshot] = useState<{session:ChatSession;rows:ReadonlyMap<string,string>}|null>(null);
   const viewedRows = AppState.currentState === 'active' && viewedSenderSnapshot && viewedSenderSnapshot.session===sessionRef.current
     && viewedSenderSnapshot.session.isCurrent() ? viewedSenderSnapshot.rows : null;
+  const viewedRecipientRef = useRef<ReturnType<typeof createMobileViewedRecipient> | null>(null);
+  const recipientHistory = useRef(false);
+  const sharedRead = useSharedChatReadMeasurements({actor:user.id,current:isCurrent,
+    recorder:()=>viewedRecipientRef.current, enabled:()=>recipientHistory.current && room?.is_group === false,
+    rendered:()=>deliveryMessages.current, hints:()=>visibleDeliveryIds.current,
+  });
   const consentRef = useRef<ReturnType<typeof createMobileViewedConsent> | null>(null);
   const [consentAccess, setConsentAccess] = useState<ChatSession | null>(null);
   const [consentPanel, setConsentPanel] = useState<{ session: ChatSession; state: ConsentState } | null>(null);
@@ -189,7 +197,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
   const views = useChatViews({ owner: user, roomId, current: () => isCurrent() && !denied.current,
     session: () => sessionRef.current, rows: messages,
     denied: () => {
-      denied.current = true; consentRef.current?.accept(null, false); viewedSenderRef.current?.accept(null); deliveryRef.current?.pause(); rosterRef.current?.accept(null); senderPresentation.accept(null); setMessages([]); setRoom(null); setOutbox({ records: [], problems: [] });
+      denied.current = true; recipientHistory.current = false; viewedRecipientRef.current?.accept(null); consentRef.current?.accept(null, false); viewedSenderRef.current?.accept(null); deliveryRef.current?.pause(); rosterRef.current?.accept(null); senderPresentation.accept(null); setMessages([]); setRoom(null); setOutbox({ records: [], problems: [] });
       setReady(false); historyRef.current?.dispose(); socketRef.current?.disconnect();
       setError(t('Conversation access is no longer available. Return to conversations to check access.'));
     },
@@ -199,6 +207,9 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
     },
   });
 
+  const sharedViewportRef = useRef((view: View|null) => {
+    views.viewport.current = view; sharedRead.viewport.current = view; sharedRead.layout();
+  }).current;
   const listPresentation = useMemo(() => ({ appearance, senderRows: senderPresentation.rows, deliveryRows, viewedRows }), [appearance, senderPresentation.rows, deliveryRows, viewedRows]);
   const viewabilityConfigCallbackPairs = useRef([
     {viewabilityConfig: views.viewabilityConfig, onViewableItemsChanged: (event: Parameters<ReturnType<typeof useChatViews>['onViewableItemsChanged']>[0]) => {
@@ -291,9 +302,21 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
         };
         const scopedConsent = ordinary ? createMobileViewedConsent({
           isCurrent: foregroundDelivery, directViewedConsent: session.directViewedConsent,
-        }, state => setConsentPanel(state ? {session,state} : null), available => setConsentAccess(available ? session : null)) : null;
+        }, state => {
+          sharedRead.cover('receipt-settings',state!==null);
+          setConsentPanel(state ? {session,state} : null);
+        }, available => setConsentAccess(available ? session : null)) : null;
         consentRef.current = scopedConsent;
-        const invalidateConsent = () => { scopedConsent?.accept(null, false); setViewedSenderScope(null); };
+        const recipient = ordinary ? createMobileViewedRecipient(session, sharedChatMonotonicNow,
+          () => foregroundDelivery() && recipientHistory.current && sharedRead.eligible(), sharedChatReadMeasurementBudget,sharedRead.exactPair) : null;
+        viewedRecipientRef.current = recipient;
+        const invalidateConsent = () => {
+          recipientHistory.current=false;
+          recipient?.accept(null);
+          sharedRead.breakContinuity(true);
+          scopedConsent?.accept(null, false);
+          setViewedSenderScope(null);
+        };
         const pauseDelivery = () => { deliveryEpoch++; deliveryNeedsHistory=false; directDelivery?.pause(); };
         const deliveryReads = new WeakMap<object, number>();
 
@@ -337,6 +360,8 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
         disposeRoomRefresh = () => {
           appState.remove(); groupRoster?.dispose(); directDelivery?.dispose();
           pollDelivery(false);
+          if (viewedRecipientRef.current === recipient) { recipientHistory.current = false; viewedRecipientRef.current = null; }
+          recipient?.dispose();
           scopedConsent?.dispose();
           setViewedSenderScope(null);
           viewedSender?.dispose();
@@ -365,6 +390,13 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
             scopedConsent?.accept(consentScope, Boolean(consentScope) && data?.directTextViewedAvailable === true);
             setViewedSenderScope(!changed && fromCurrentVisit && data.success === true && data.directTextViewedAvailable === true
               ? readViewContext(data.viewContext, user, roomId) : null);
+            const sharedScope = !changed && fromCurrentVisit && data.success === true &&
+              data.directTextViewedAvailable === true && data.directTextViewedSettingsAvailable === true
+                ? readViewContext(data.viewContext,user,roomId) : null;
+            const wasEnabled=recipientHistory.current;
+            recipientHistory.current=Boolean(sharedScope);
+            if (wasEnabled!==recipientHistory.current) sharedRead.breakContinuity(true);
+            recipient?.accept(sharedScope,Array.isArray(data?.messages)?data.messages:[],false);
             if (changed) {
               visibleDeliveryIds.current = [];
               pauseDelivery();
@@ -597,7 +629,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
     const session = sessionRef.current;
     if (mediaLock.current || mediaUncertainRef.current || !isCurrent() || !session?.isCurrent()) return;
     mediaLock.current = true;
-    views.covered(true);
+    sharedRead.cover("chooser",true); views.covered(true);
     setUploading(true);
     setError('');
     let attempted = false;
@@ -640,7 +672,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
       }
     } finally {
       mediaLock.current = false;
-      views.covered(false);
+      sharedRead.cover("chooser",false); views.covered(false);
       if (isCurrent() && session.isCurrent()) setUploading(false);
     }
   };
@@ -651,7 +683,24 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
   const headerAvatar = isSupportRoom ? (room?.avatar_url || room?.other_user_avatar)
     : (room?.is_group ? room.avatar_url : room?.other_user_avatar);
 
+  const combinedRef = useRef(new WeakMap<object,(view:View|null)=>void>());
+  const privateRefOwner = useRef(new Map<string,object>());
+  const getCombinedRowRef = (row:any, attach:(view:View|null)=>void) => {
+    let callback=combinedRef.current.get(row);
+    if (!callback) {
+      callback=view=>{
+        if(view) {privateRefOwner.current.set(row.id,row);views.rowRef(row.id,view);}
+        else if(privateRefOwner.current.get(row.id)===row) {
+          privateRefOwner.current.delete(row.id);views.rowRef(row.id,null);
+        }
+        attach(view);
+      };
+      combinedRef.current.set(row,callback);
+    }
+    return callback;
+  };
   const renderItem = ({ item }: { item: any }) => {
+    const sharedRowRef=sharedRead.rowRef(item);
     const isMine = item.sender_id === user?.id;
     const readByPeer = isMine && item.attachment_id === null && typeof item.view_version === 'string'
       && viewedRows?.get(item.id) === item.view_version;
@@ -662,11 +711,11 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
     const avatar = currentSender ? currentSender.avatarUrl : item.sender_avatar;
     const name = currentSender ? currentSender.displayName : (item.sender_name || `${item.first_name || ''} ${item.last_name || ''}`.trim());
     return (
-      <View collapsable={false} ref={view => views.rowRef(item.id, view)} style={[styles.bubble, isMine ? styles.myBubble : styles.otherBubble, {backgroundColor: isMine ? palette.outgoing : palette.incoming}]}>
+      <View collapsable={false} ref={getCombinedRowRef(item, sharedRowRef)} onLayout={() => sharedRead.breakContinuity()} style={[styles.bubble, isMine ? styles.myBubble : styles.otherBubble, {backgroundColor: isMine ? palette.outgoing : palette.incoming}]}>
         {!isMine && avatar && <Image source={{uri:avatar}} style={{width:28,height:28,borderRadius:14,marginBottom:5}} />}
         {!isMine && <Text style={[styles.sender, {color: palette.accent}]}>{name || t("Team member")}</Text>}
         {item.message?<Text style={styles.message}>{item.message}</Text>:null}
-        {item.attachment_id && <MediaAttachment sessionCurrent={isCurrent} onViewerVisibilityChange={visible => views.covered(visible, item.id)} path={`/chat/attachments/${item.attachment_id}/content`} name={item.attachment_name || 'attachment'} mime={item.attachment_type || 'application/octet-stream'}/>}
+        {item.attachment_id && <MediaAttachment sessionCurrent={isCurrent} onViewerVisibilityChange={visible => { sharedRead.cover('viewer:'+item.id,visible); views.covered(visible,item.id); }} path={`/chat/attachments/${item.attachment_id}/content`} name={item.attachment_name || 'attachment'} mime={item.attachment_type || 'application/octet-stream'}/>}
         <Text style={styles.time}>{item.created_at === null ? t('Time unavailable') : new Date(item.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}{readByPeer ? ` · ${t('Read')}` : delivered ? ` · ${t('Delivered')}` : ''}</Text>
       </View>
     );
@@ -710,7 +759,8 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
       </View>}
       {canShowConsent && <View style={styles.appearancePanel}>
         <TouchableOpacity accessibilityRole="button" accessibilityState={{expanded:!!viewedConsent}} style={styles.appearanceButton}
-          onPress={() => viewedConsent ? consentRef.current?.close() : consentRef.current?.open()}>
+          onPress={() => { sharedRead.cover('receipt-settings',!viewedConsent);
+            if (viewedConsent) consentRef.current?.close(); else consentRef.current?.open(); }}>
           <Text style={styles.historyText}>{t('Read receipts for this chat')}</Text>
         </TouchableOpacity>
         {viewedConsent && <>
@@ -735,7 +785,7 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
       </View>}
       {ready && <View style={styles.appearancePanel}>
         <TouchableOpacity accessibilityRole="button" accessibilityState={{expanded: appearanceOpen}}
-          onPress={() => setAppearanceOpen(open => !open)} style={styles.appearanceButton}>
+          onPress={() => {sharedRead.cover('appearance-settings',!appearanceOpen);setAppearanceOpen(open => !open);}} style={styles.appearanceButton}>
           <Text style={{color: palette.accent, fontWeight: '600'}}>{t('Chat appearance (this device)')}</Text>
         </TouchableOpacity>
         {appearanceOpen && <>
@@ -810,29 +860,29 @@ function OwnedChat({ user, roomId, roomName, scopeCurrent }: {
           </TouchableOpacity> : history.hasOlder === false && history.gaps === 0 ? <Text style={styles.historyText}>{t("Beginning of conversation")}</Text> : null}
         </>}
       </View>
-      <View ref={views.viewport} collapsable={false} style={{ flex: 1, overflow: 'hidden' }} onLayout={views.layout}>
+      <View ref={sharedViewportRef} collapsable={false} style={{ flex: 1, overflow: 'hidden' }} onLayout={() => {sharedRead.layout();views.layout();}}>
       <FlatList ref={flatListRef} data={messages} extraData={listPresentation} renderItem={renderItem} keyExtractor={item => item.id}
         contentContainerStyle={styles.listContent} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
         maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
         viewabilityConfigCallbackPairs={viewabilityConfigCallbackPairs}
         scrollEventThrottle={16}
         onScroll={({ nativeEvent }) => {
-          views.scroll();
+          sharedRead.breakContinuity(); views.scroll();
           nearBottom.current = nativeEvent.contentSize.height - nativeEvent.layoutMeasurement.height - nativeEvent.contentOffset.y < 48;
           if (!nearBottom.current) scrollAfterLayout.current = false;
         }}
         onContentSizeChange={() => {
-          views.layout();
+          sharedRead.breakContinuity(); views.layout();
           if (scrollAfterLayout.current && nearBottom.current) flatListRef.current?.scrollToEnd({ animated: true });
           scrollAfterLayout.current = false;
         }}
-        onLayout={() => { if (keyboardVisible && nearBottom.current) flatListRef.current?.scrollToEnd({ animated: true }); }} />
+        onLayout={() => { sharedRead.breakContinuity(); if (keyboardVisible && nearBottom.current) flatListRef.current?.scrollToEnd({ animated: true }); }} />
       </View>
       {uploading && <ActivityIndicator color="#00D4FF" />}
       <View style={[styles.inputBar, { paddingBottom: keyboardVisible ? 12 : Math.max(12, safeInsets.bottom) }]}>
         <TouchableOpacity accessibilityRole="button" accessibilityLabel={t("Attach document")} disabled={!ready || uploading || mediaUncertain} onPress={() => void chooseAttachment('file')} style={{padding:8}}><MaterialIcons name="attach-file" size={24} color="#67E8F9" /></TouchableOpacity>
         <TouchableOpacity accessibilityRole="button" accessibilityLabel={t("Attach photo or video")} disabled={!ready || uploading || mediaUncertain} onPress={() => void chooseAttachment('media')} style={{padding:8}}><MaterialIcons name="photo-library" size={24} color="#67E8F9" /></TouchableOpacity>
-        <TextInput style={styles.textInput} value={input} onChangeText={changeInput} maxLength={5000} placeholder={t("Message...")} placeholderTextColor="#888" />
+        <TextInput onFocus={() => sharedRead.input(true)} onBlur={() => sharedRead.input(false)} style={styles.textInput} value={input} onChangeText={changeInput} maxLength={5000} placeholder={t("Message...")} placeholderTextColor="#888" />
         <TouchableOpacity style={[styles.sendBtn,(!ready || !input.trim() || sending || uncertainTexts.current.has(input.trim()))&&{opacity:.5}]} disabled={!ready || !input.trim() || sending || uncertainTexts.current.has(input.trim())} onPress={sendMessage}>
           <Text style={styles.sendText}>{sending ? t('Sending…') : t('Send')}</Text>
         </TouchableOpacity>

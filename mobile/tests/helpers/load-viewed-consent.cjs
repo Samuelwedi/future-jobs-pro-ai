@@ -13,6 +13,7 @@ function load(file) {
 }
 module.exports = {
   sender: load('chatViewedSender.ts'),
+  recipient: load('chatViewedRecipient.ts'),
   controller: load('chatViewedConsent.ts'),
   request: load('chatViewedConsentRequest.ts'),
   views: load('chatViews.ts'),

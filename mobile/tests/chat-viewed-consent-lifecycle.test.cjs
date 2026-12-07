@@ -44,3 +44,19 @@ test('the native screen uses an explicit control in direct chat only and describ
   assert.match(source,/onPress=\{\(\) => consentRef\.current\?\.change\(!viewedConsent\.enabled\)\}/);
   assert.match(source,/Turning it off removes the read receipts/);
 });
+test('the real chat lifecycle admits only current history to recipient measurement and clears on background',async()=>{
+  const f=fixture();await f.start();
+  assert.equal(f.c.recipientHistory.current,false);
+  f.reads[0].resolve(history({directTextViewedAvailable:false}));await settle();
+  assert.equal(f.c.recipientHistory.current,false);
+  f.c.historyRef.current.refresh();f.reads.at(-1).resolve(history());await settle();
+  assert.equal(f.c.recipientHistory.current,true);
+  f.c.viewedRecipientRef.current.refreshGrant();
+  const old=f.consentRequests.at(-1);assert.equal(old.change,null);
+  f.foreground('background');assert.equal(f.c.recipientHistory.current,false);assert.equal(old.current(),false);
+  f.foreground('active');await settle();assert.equal(f.c.recipientHistory.current,false);
+  f.reads.at(-1).resolve(history());await settle();
+  assert.equal(f.c.recipientHistory.current,true);
+  f.cleanup();
+  assert.equal(f.c.viewedRecipientRef.current,null);
+});

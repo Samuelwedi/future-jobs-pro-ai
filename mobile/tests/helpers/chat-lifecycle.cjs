@@ -8,7 +8,7 @@ const ts = require('typescript');
 // CHAT_SOURCE_ROOT also runs the exact regression against the untouched base.
 const root = process.env.CHAT_SOURCE_ROOT || path.join(__dirname, '../..');
 const { createChatHistory } = require('./load-chat-history.cjs');
-const { controller, sender, views: viewContext } = require('./load-viewed-consent.cjs');
+const { controller, sender, recipient, views: viewContext } = require('./load-viewed-consent.cjs');
 const source = fs.readFileSync(path.join(root, 'src/screens/ChatScreen.tsx'), 'utf8');
 const ast = ts.createSourceFile('ChatScreen.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let effect;
@@ -44,6 +44,8 @@ function fixture() {
     createMobileViewedConsent: controller.createMobileViewedConsent,
     createMobileViewedSender: sender.createMobileViewedSender,
     viewedSenderRef:{current:null}, setViewedSenderSnapshot(){}, mobileVisibleDeliveryPairs:()=>[],
+    createMobileViewedRecipient:recipient.createMobileViewedRecipient, viewedRecipientRef:{current:null}, recipientHistory:{current:false},
+    sharedChatMonotonicNow:()=>0, sharedChatReadMeasurementBudget:80, sharedRead:{eligible:()=>true,breakContinuity(){},cover(){}},
     setInterval:()=>1, clearInterval(){},
     consentRef:{current:null}, consentAccess:null, consentPanel:null,
     setConsentAccess(value){c.consentAccess=value;}, setConsentPanel(value){c.consentPanel=value;},
