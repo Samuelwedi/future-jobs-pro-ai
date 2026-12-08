@@ -15,6 +15,14 @@ function fixture({ status = 200, mime = 'application/pdf', length = '4', body = 
   let allowed = true;
   let cancel;
   const controller = new AbortController();
+  let timerId=0;
+  const timers=new Map();
+  const setTimeout=(callback,delay)=>{const id=++timerId;timers.set(id,{callback,delay});return id;};
+  const clearTimeout=id=>timers.delete(id);
+  const expire=()=>{
+    assert.equal(timers.size,1);
+    const [id,timer]=[...timers][0];assert.equal(timer.delay,30000);timers.delete(id);timer.callback();
+  };
   class Directory {
     constructor(...parts) { this.name = parts.at(-1); }
     create() { calls.push(['folder']); }
@@ -39,10 +47,11 @@ function fixture({ status = 200, mime = 'application/pdf', length = '4', body = 
   const mocks = {
     'expo/fetch': { fetch: async (url, init) => {
       calls.push(['fetch', url, init]); let i = 0;
+      await options?.onFetch?.(init.signal,expire);
       return { status, headers: { get: k => headers[k] || null },
         body: { getReader: () => ({
           read: async () => {
-            if (options?.onRead) await options.onRead(i, () => { allowed = false; });
+            if (options?.onRead) await options.onRead(i, () => { allowed = false; }, init.signal, expire);
             return i >= body.length ? { done: true } : { done: false, value: Buffer.from(body[i++]) };
           },
           cancel: async () => { cancel = true; },
@@ -55,9 +64,9 @@ function fixture({ status = 200, mime = 'application/pdf', length = '4', body = 
       getToken: async () => { if (options?.onToken) options.onToken(() => { allowed = false; }); return 'synthetic'; }
     } }
   };
-  const ctx = { exports: {}, require: key => mocks[key], URL, AbortController };
+  const ctx = { exports: {}, require: key => mocks[key], URL, AbortController, setTimeout, clearTimeout };
   vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { module: 1, target: 9 } }).outputText, ctx);
-  return { calls, c: ctx.exports, cancelled: () => cancel,
+  return { calls, c: ctx.exports, cancelled: () => cancel, abort:()=>controller.abort(), timers,
     run: (route = attachment) => ctx.exports.exportAttachmentToDevice(route, 'backup.pdf', () => allowed,
       phase => { calls.push(['phase', phase]); options?.onPhase?.(phase, () => { allowed = false; }); }, 'Save file', controller.signal) };
 }
@@ -174,4 +183,44 @@ test('overlong Unicode names are shortened by UTF-8 bytes without cutting a code
   assert.match(cjk, /^証+\.pdf$/u);
   assert.equal(Buffer.byteLength(cjk), 238);
   assert.equal(f.c.exportFilename(null, '  ..  '), 'attachment');
+});
+
+const pendingUntilAbort=signal=>new Promise((resolve,reject)=>{
+  if(signal.aborted) reject(Error('native abort'));
+  else signal.addEventListener('abort',()=>reject(Error('native abort')),{once:true});
+});
+
+test('stalled response headers abort the native request before a cache file is created', async()=>{
+  const f=fixture({options:{onFetch:(signal,expire)=>{
+    const wait=pendingUntilAbort(signal);expire();return wait;
+  }}});
+  await assert.rejects(f.run(), /download stalled/);
+  assert.equal(f.timers.size,0);
+  assert.ok(!f.calls.some(x=>['file','share'].includes(x[0])));
+});
+test('body inactivity aborts and removes the incomplete cache instead of presenting it', async()=>{
+  const f=fixture({options:{onRead:(i,_revoke,signal,expire)=>{
+    if(i!==1)return;
+    const wait=pendingUntilAbort(signal);expire();return wait;
+  }}});
+  await assert.rejects(f.run(), /download stalled/);
+  assert.equal(f.timers.size,0);
+  assert.ok(f.calls.some(x=>x[0]==='delete'));
+  assert.ok(!f.calls.some(x=>x[0]==='share'));
+});
+test('manual cancellation aborts the native fetch but is not reported as a timeout', async()=>{
+  let f;
+  f=fixture({options:{onRead:(_i,_revoke,signal)=>{
+    const wait=pendingUntilAbort(signal);f.abort();return wait;
+  }}});
+  await assert.rejects(f.run(), /native abort/);
+  assert.equal(f.timers.size,0);
+  assert.ok(f.calls.some(x=>x[0]==='delete'));
+});
+test('watchdog does not run during native chooser; its dismissal remains unverified', async()=>{
+  let f;
+  f=fixture({options:{sharing:{shareAsync:async()=>assert.equal(f.timers.size,0)}}});
+  await f.run();
+  assert.equal(f.timers.size,0);
+  assert.ok(!f.calls.some(x=>x[0]==='delete'));
 });

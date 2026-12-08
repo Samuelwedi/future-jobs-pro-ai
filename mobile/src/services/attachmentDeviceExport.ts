@@ -6,6 +6,7 @@ import { api, API_URL } from './api';
 const uuid = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
 const directFile = new RegExp(`^/chat/attachments/${uuid}/content$`, 'i');
 const latestBytes = 25 * 1024 * 1024;
+const transferIdleMs = 30_000;
 const localRetentionMs = 60 * 60_000;
 // Leave headroom below the common 255-byte filename component limit.
 const cacheNameBytes = 240;
@@ -47,7 +48,19 @@ export async function exportAttachmentToDevice(
   report: (phase: ExportPhase, percent?: number) => void, dialogTitle: string, signal: AbortSignal,
 ) {
   if (!directFile.test(path) || !current() || signal.aborted) return;
-  const check = () => { if (!current() || signal.aborted) throw new Error('Attachment view changed'); };
+  const transfer = new AbortController();
+  let idle: ReturnType<typeof setTimeout> | undefined;
+  let stalled = false;
+  const clearIdle = () => { if (idle !== undefined) clearTimeout(idle); idle = undefined; };
+  const watchProgress = () => {
+    clearIdle();
+    idle = setTimeout(() => { stalled = true; transfer.abort(); }, transferIdleMs);
+  };
+  const stopTransfer = () => transfer.abort();
+  const check = () => {
+    if (stalled) throw new Error('Attachment download stalled');
+    if (!current() || signal.aborted) throw new Error('Attachment view changed');
+  };
   const origin = new URL(API_URL);
   if (origin.protocol !== 'https:' || origin.username || origin.password || origin.search || origin.hash)
     throw new Error('Attachment origin is unavailable');
@@ -55,6 +68,7 @@ export async function exportAttachmentToDevice(
   let handedOff = false;
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   let output: ReturnType<File['open']> | undefined;
+  signal.addEventListener('abort', stopTransfer, { once: true });
   try {
     if (!await Sharing.isAvailableAsync()) throw new Error('Device save is unavailable');
     check();
@@ -62,13 +76,16 @@ export async function exportAttachmentToDevice(
     check();
     if (!token) throw new Error('Sign in before saving this file');
     report('downloading');
+    check();
+    watchProgress();
     // Fetch only the app API's existing authenticated routes, never a message URL.
     // Expo SDK 55 fetch checks redirect:'error' in its native clients.
     const result = await fetch(API_URL + path, {
-      redirect: 'error', credentials: 'omit', signal, headers: { Authorization: `Bearer ${token}`, 'Cache-Control': 'no-store' },
+      redirect: 'error', credentials: 'omit', signal: transfer.signal, headers: { Authorization: `Bearer ${token}`, 'Cache-Control': 'no-store' },
     });
     reader = result.body?.getReader();
     check();
+    watchProgress();
     const mime = (result.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
     // The server reports the revalidated decoded size from the attachment record.
     // HTTP Content-Length can describe a differently encoded wire representation.
@@ -102,14 +119,17 @@ export async function exportAttachmentToDevice(
       const part = await reader.read();
       check();
       if (part.done) break;
+      if (!part.value.byteLength) continue;
       count += part.value.byteLength;
       if (count > expected) throw new Error('Invalid attachment length');
       output.writeBytes(part.value);
+      watchProgress();
       {
         const percent = Math.min(99, Math.floor(100 * count / expected));
         if (percent >= lastProgress + 5) { lastProgress = percent; report('downloading', percent); }
       }
     }
+    clearIdle();
     output.close();
     output = undefined;
     if (count !== expected || file.size !== count) throw new Error('Incomplete attachment download');
@@ -119,11 +139,20 @@ export async function exportAttachmentToDevice(
     await Sharing.shareAsync(file.uri, { mimeType: mime, dialogTitle });
     handedOff = true;
     // Choosing or dismissing the sheet is not a verified save receipt.
+  } catch (error) {
+    if (stalled) throw new Error('Attachment download stalled');
+    throw error;
   } finally {
+    clearIdle();
+    signal.removeEventListener('abort', stopTransfer);
     try { output?.close(); } catch { /* Continue cleanup. */ }
     if (reader) {
-      try { await reader.cancel(); } catch { /* Already closed or failed. */ }
-      reader.releaseLock();
+      try {
+        const cancelled = reader.cancel();
+        if (transfer.signal.aborted) void cancelled.catch(() => {});
+        else await cancelled;
+      } catch { /* Already closed or failed. */ }
+      try { reader.releaseLock(); } catch { /* Continue cache cleanup. */ }
     }
     if (!handedOff) try { folder?.delete(); } catch { /* No file intentionally retained on failure. */ }
   }
