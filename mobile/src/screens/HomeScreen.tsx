@@ -546,14 +546,14 @@ function HomeWorkspace() {
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} style={investorStyles.selectorScroll}>
                   {projects.length === 0 ? <Text style={investorStyles.emptySelector}>{t("No active projects")}</Text> : projects.map((project, index) => {
                     const selected = selectedProject?.id === project.id || (!selectedProject && index === 0);
-                    return <TouchableOpacity key={project.id || index} disabled={clockBusy} onPress={() => setSelectedProject(project)} style={[investorStyles.selectorCard, selected && investorStyles.selectorCardActive]}><View style={[investorStyles.selectorIcon, selected && investorStyles.selectorIconActive]}><MaterialIcons name="business-center" size={18} color={selected ? '#06121D' : '#67E8F9'} /></View><Text numberOfLines={1} style={[investorStyles.selectorTitle, selected && investorStyles.selectorTitleActive]}>{project.name}</Text><Text numberOfLines={1} style={investorStyles.selectorMeta}>{project.client_name || t("Active project")}</Text></TouchableOpacity>;
+                    return <TouchableOpacity key={project.id || index} disabled={clockBusy} onPress={() => setSelectedProject(project)} style={[investorStyles.selectorCard, selected && investorStyles.selectorCardActive]}><View style={[investorStyles.selectorIcon, selected && investorStyles.selectorIconActive]}><MaterialIcons name="business-center" size={18} color={selected ? '#06121D' : '#67E8F9'} /></View><Text numberOfLines={1} style={[investorStyles.selectorTitle, selected && investorStyles.selectorTitleActive]}>{project.name}</Text><Text numberOfLines={1} style={[investorStyles.selectorMeta, selected && investorStyles.selectorMetaActive]}>{project.client_name || t("Active project")}</Text></TouchableOpacity>;
                   })}
                 </ScrollView>
               ) : (
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} style={investorStyles.selectorScroll}>
                   {schedules.length === 0 ? <Text style={investorStyles.emptySelector}>{t("No scheduled shifts today")}</Text> : schedules.map((shift) => {
                     const selected = selectedSchedule?.id === shift.id;
-                    return <TouchableOpacity key={shift.id} disabled={clockBusy} onPress={() => { setSelectedSchedule(shift); if (shift.project_id) setSelectedProject(projects.find(p => p.id === shift.project_id)); }} style={[investorStyles.selectorCard, selected && investorStyles.selectorCardActive]}><View style={[investorStyles.selectorIcon, selected && investorStyles.selectorIconActive]}><MaterialIcons name="event" size={18} color={selected ? '#06121D' : '#67E8F9'} /></View><Text numberOfLines={1} style={[investorStyles.selectorTitle, selected && investorStyles.selectorTitleActive]}>{shift.name || t("Scheduled shift")}</Text><Text numberOfLines={1} style={investorStyles.selectorMeta}>{shift.start_time} · {shift.project_name || t("Project")}</Text></TouchableOpacity>;
+                    return <TouchableOpacity key={shift.id} disabled={clockBusy} onPress={() => { setSelectedSchedule(shift); if (shift.project_id) setSelectedProject(projects.find(p => p.id === shift.project_id)); }} style={[investorStyles.selectorCard, selected && investorStyles.selectorCardActive]}><View style={[investorStyles.selectorIcon, selected && investorStyles.selectorIconActive]}><MaterialIcons name="event" size={18} color={selected ? '#06121D' : '#67E8F9'} /></View><Text numberOfLines={1} style={[investorStyles.selectorTitle, selected && investorStyles.selectorTitleActive]}>{shift.name || t("Scheduled shift")}</Text><Text numberOfLines={1} style={[investorStyles.selectorMeta, selected && investorStyles.selectorMetaActive]}>{shift.start_time} · {shift.project_name || t("Project")}</Text></TouchableOpacity>;
                   })}
                 </ScrollView>
               )}
@@ -692,12 +692,13 @@ const investorStyles = StyleSheet.create({
   selectorTitle: { color: '#E4EDF4', fontSize: 12, fontWeight: '900' },
   selectorTitleActive: { color: '#06121D' },
   selectorMeta: { color: '#71889C', fontSize: 9, marginTop: 4 },
+  selectorMetaActive: { color: '#39566D' },
   emptySelector: { color: '#8194A7', fontSize: 11, paddingVertical: 18 },
   clockInButton: { marginTop: 17, borderRadius: 15, overflow: 'hidden' },
   clockInGradient: { flexDirection: 'row', alignItems: 'center', paddingVertical: 14, paddingHorizontal: 15 },
   clockIcon: { width: 30, height: 30, borderRadius: 10, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFFFFF66' },
   clockInText: { color: '#06121D', fontSize: 13, fontWeight: '900', flex: 1, marginLeft: 10 },
-  clockOutButton: { marginTop: 18, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 14, borderRadius: 14, backgroundColor: '#E14B48' },
+  clockOutButton: { marginTop: 18, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 14, borderRadius: 14, backgroundColor: '#C43A37' },
   clockOutText: { color: '#FFF', fontSize: 13, fontWeight: '900' },
   readinessRow: { flexDirection: 'row', gap: 7, marginTop: 11 },
   readinessItem: { flex: 1, minHeight: 55, justifyContent: 'center', backgroundColor: '#09131D', borderRadius: 14, padding: 9, borderWidth: 1, borderColor: '#172A3C' },
